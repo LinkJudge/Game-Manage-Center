@@ -2,13 +2,18 @@
   "name": "game-manage-center",
   "license": "GPL-3.0-only",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test:ui": "node tests/ui-smoke.mjs",
+    "test:installed-games": "node tests/installed-games-ui.mjs",
+    "test:search": "node tests/search-lifecycle-ui.mjs",
+    "test:appearance": "node tests/ui-appearance.mjs",
+    "test:updates": "node tests/required-update.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
