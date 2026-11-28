@@ -5,7 +5,6 @@ import { toast } from "sonner";
 import {
   Cloud,
   DatabaseZap,
-  Download,
   ExternalLink,
   FolderOpen,
   Loader2,
@@ -15,6 +14,7 @@ import {
   UploadCloud,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CloudBackupsDialog } from "@/components/cloudBackupsDialog";
 import { ActionTooltip } from "@/components/ui/tooltip";
 import {
   LineAbout,
@@ -24,7 +24,7 @@ import {
   LineSettings,
   LineTrainer,
 } from "@/components/lineIcon";
-import { setLocaleSetting, useI18n, errText } from "@/i18n";
+import { setLocaleSetting, useI18n, errText, localeTag } from "@/i18n";
 import {
   Dialog,
   DialogContent,
@@ -114,12 +114,12 @@ function PaneHeader({
 
 /** 通用区块的行容器 */
 function RowCard({ children }: { children: React.ReactNode }) {
-  return <div className="divide-y rounded-2xl border bg-card px-3.5">{children}</div>;
+  return <div className="gm-preference-group divide-y rounded-2xl border bg-card px-3.5">{children}</div>;
 }
 
 function Row({ label, description, control }: { label: string; description: string; control: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-3 py-3">
+    <div className="gm-preference-row flex items-center justify-between gap-3 py-3">
       <div className="min-w-0">
         <Label>{label}</Label>
         <p className="text-xs text-muted-foreground">{description}</p>
@@ -180,10 +180,6 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const [davResult, setDavResult] = useState<{ ok: boolean; text: string } | null>(null);
   const [uploadingDav, setUploadingDav] = useState(false);
   const [cloudOpen, setCloudOpen] = useState(false);
-  const [cloudList, setCloudList] = useState<
-    { path: string; size: number; modified: string | null; isDir: boolean }[]
-  >([]);
-  const [loadingCloud, setLoadingCloud] = useState(false);
   const [downloadingName, setDownloadingName] = useState<string | null>(null);
 
   // 只在每次打开时用后端值初始化一次。设置项改为即时保存后，保存会 invalidate
@@ -243,47 +239,47 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   const uploadAllDav = () => {
     setUploadingDav(true);
     setDavResult(null);
-    invoke<{ uploaded: number; skipped: number; failed: number; bytes: number; errors: string[] }>(
+    invoke<{ uploaded: number; skipped: number; failed: number; bytes: number; errors: string[]; stopped?: string }>(
       "upload_backups_to_webdav",
     )
       .then((r) => {
-        if (r.uploaded === 0 && r.skipped === 0 && r.failed === 0) {
+        if (!r.stopped && r.uploaded === 0 && r.skipped === 0 && r.failed === 0) {
           setDavResult({ ok: false, text: t("settings.extensions.webdav.uploadNone") });
           return;
         }
-        const text =
-          t("settings.extensions.webdav.uploadDone", {
-            uploaded: r.uploaded,
-            skipped: r.skipped,
-            failed: r.failed,
-          }) + (r.errors.length ? `：${r.errors[0]}` : "");
-        setDavResult({ ok: r.failed === 0, text });
+        const summary = t("settings.extensions.webdav.uploadDone", {
+          uploaded: r.uploaded,
+          skipped: r.skipped,
+          failed: r.failed,
+          bytes: new Intl.NumberFormat(localeTag()).format(r.bytes),
+        });
+        const detail = r.stopped
+          ? t("settings.extensions.webdav.uploadStopped", { reason: r.stopped })
+          : r.errors[0];
+        setDavResult({ ok: !r.stopped && r.failed === 0, text: detail ? `${summary} · ${detail}` : summary });
       })
       .catch((e) => setDavResult({ ok: false, text: String(e) }))
       .finally(() => setUploadingDav(false));
   };
 
-  // 打开云端备份列表
-  const openCloudList = () => {
-    setCloudOpen(true);
-    setLoadingCloud(true);
-    setCloudList([]);
-    invoke<{ path: string; size: number; modified: string | null; isDir: boolean }[]>(
-      "list_cloud_backups",
-    )
-      .then((list) => setCloudList(list.filter((e) => !e.isDir && e.path.endsWith(".zip"))))
-      .catch((e) => toast.error(String(e)))
-      .finally(() => setLoadingCloud(false));
-  };
-
   // 下载单份云端备份并还原
-  const downloadOne = (path: string) => {
-    const name = path.split("/").pop() ?? path;
-    setDownloadingName(name);
-    invoke<{ title: string }>("download_cloud_backup", { fileName: name })
+  const downloadOne = (path: string, kind: "save" | "trainer") => {
+    if (downloadingName !== null) return;
+    setDownloadingName(path);
+    invoke<{ title: string; restored?: boolean }>("download_cloud_backup", { fileName: path, kind })
       .then((info) => {
-        toast.success(t("settings.extensions.webdav.downloadDone", { title: info.title }));
-        queryClient.invalidateQueries({ queryKey: ["all-backups"] });
+        if (info.restored === false) {
+          toast.info(t("settings.extensions.webdav.trainerExists", { title: info.title }));
+          return;
+        }
+        const message = kind === "save" ? "saveDownloaded" : "downloadDone";
+        toast.success(t(`settings.extensions.webdav.${message}`, { title: info.title }));
+        if (kind === "trainer") {
+          window.dispatchEvent(new Event("gm:trainers-restored"));
+        } else {
+          queryClient.invalidateQueries({ queryKey: ["all-backups"] });
+          queryClient.invalidateQueries({ queryKey: ["backup-counts"] });
+        }
       })
       .catch((e) => toast.error(String(e)))
       .finally(() => setDownloadingName(null));
@@ -448,15 +444,15 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[600px] max-h-[86vh] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-[960px]">
+      <DialogContent className="gm-settings-dialog flex h-[600px] max-h-[86vh] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-[960px]">
         <DialogHeader className="sr-only">
           <DialogTitle>{t("settings.dialog.title")}</DialogTitle>
           <DialogDescription>{t("settings.dialog.desc")}</DialogDescription>
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1">
-          {/* 左侧分区导航（Discord 式） */}
-          <nav className="w-44 shrink-0 space-y-0.5 border-r bg-muted/40 p-3">
+          {/* 设置分区与右侧内容独立显示。 */}
+          <nav className="gm-settings-nav w-44 shrink-0 space-y-1 p-3">
             <p className="px-2 pb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
               {t("settings.dialog.title")}
             </p>
@@ -468,8 +464,9 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                   key={item.id}
                   onClick={() => !item.disabled && setTab(item.id)}
                   disabled={item.disabled}
+                  aria-current={active ? "page" : undefined}
                   aria-label={item.title ? t(item.title) : undefined}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors ${
+                  className={`gm-settings-section flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors ${
                     active
                       ? "bg-muted font-medium text-foreground"
                       : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
@@ -490,7 +487,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           </nav>
 
           {/* 右侧内容区（独立滚动） */}
-          <div className="min-w-0 flex-1 overflow-y-auto p-6 pt-9">
+          <div className="gm-settings-content min-w-0 flex-1 overflow-y-auto p-6 pt-9">
             {tab === "general" && (
               <div>
                 <PaneHeader title={t("settings.general.title")} description={t("settings.general.desc")} icon={LineSettings} />
@@ -727,7 +724,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                       <Button
                         variant="outline"
                         size="sm"
-                        onClick={openCloudList}
+                        onClick={() => setCloudOpen(true)}
                         disabled={!webdavEnabled}
                         className="shrink-0"
                       >
@@ -986,7 +983,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
                 <div className="space-y-4">
                   {/* 品牌行 */}
                   <div className="flex items-center gap-4 rounded-2xl border bg-card p-4">
-                    <img src="/app-icon.png" alt={t("settings.about.brandAlt")} className="size-14 rounded-xl" />
+                    <img src="/icons/app.svg" alt={t("settings.about.brandAlt")} className="size-14 rounded-xl" />
                     <div className="min-w-0">
                       <div className="text-lg font-semibold">{t("settings.about.brandAlt")}</div>
                       <p className="text-xs text-muted-foreground">
@@ -1067,57 +1064,10 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         {/* 设置项即时生效，无需底部保存/取消 */}
       </DialogContent>
 
-      {/* 云端备份列表 */}
-      <Dialog open={cloudOpen} onOpenChange={setCloudOpen}>
-        <DialogContent className="max-w-xl">
-          <DialogHeader>
-            <DialogTitle>{t("settings.extensions.webdav.browseTitle")}</DialogTitle>
-            <DialogDescription>
-              {loadingCloud
-                ? t("settings.extensions.webdav.browseLoading")
-                : t("settings.extensions.webdav.browseDesc", { count: cloudList.length })}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="max-h-[420px] divide-y overflow-y-auto">
-            {!loadingCloud && cloudList.length === 0 && (
-              <p className="py-8 text-center text-sm text-muted-foreground">
-                {t("settings.extensions.webdav.browseEmpty")}
-              </p>
-            )}
-            {cloudList.map((entry) => {
-              const name = entry.path.split("/").pop() ?? entry.path;
-              const busy = downloadingName === name;
-              return (
-                <div key={entry.path} className="flex items-center justify-between gap-3 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm">{name}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {(entry.size / 1024).toFixed(1)} KB
-                      {entry.modified ? ` · ${entry.modified}` : ""}
-                    </p>
-                  </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => downloadOne(entry.path)}
-                    disabled={busy}
-                    className="shrink-0"
-                  >
-                    {busy ? (
-                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                    ) : (
-                      <Download className="mr-1.5 size-3.5" />
-                    )}
-                    {busy
-                      ? t("settings.extensions.webdav.downloading")
-                      : t("settings.extensions.webdav.download")}
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-        </DialogContent>
-      </Dialog>
+      {cloudOpen && (
+        <CloudBackupsDialog onClose={() => setCloudOpen(false)}
+          downloading={downloadingName} onDownload={downloadOne} />
+      )}
 
       {/* 备份位置变更 → 询问是否迁移现有备份 */}
       <AlertDialog open={migrateAsk != null} onOpenChange={(open) => !open && setMigrateAsk(null)}>

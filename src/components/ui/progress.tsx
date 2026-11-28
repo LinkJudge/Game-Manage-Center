@@ -15,6 +15,7 @@ function Progress({
     <ProgressPrimitive.Root
       data-slot="progress"
       data-indeterminate={indeterminate ? "" : undefined}
+      value={indeterminate ? null : value}
       className={cn(
         "relative flex h-1 w-full items-center overflow-x-hidden rounded-full bg-muted",
         className
@@ -24,7 +25,7 @@ function Progress({
       <ProgressPrimitive.Indicator
         data-slot="progress-indicator"
         className={cn(
-          "size-full flex-1 bg-primary transition-all",
+          "size-full flex-1 bg-primary transition-transform duration-200",
           indeterminate && "gm-progress-indeterminate"
         )}
         style={indeterminate ? undefined : { transform: `translateX(-${100 - (value || 0)}%)` }}

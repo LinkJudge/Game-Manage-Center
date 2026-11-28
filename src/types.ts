@@ -31,9 +31,17 @@ export interface ResolvedPath {
 
 export interface ScannedGame {
   entry: GameEntry;
+  /** Absent in older persisted results; false means an unclassified install. */
+  catalogMatched?: boolean;
+  productType?: string | null;
   installPath: string | null;
+  installPaths?: string[];
+  packageFamilies?: string[];
+  installedAtMs?: number | null;
+  lastPlayedMs?: number | null;
   installedPlatforms: string[];
   resolvedFiles: ResolvedPath[];
+  /** Legacy IPC field; current file-only scans return an empty array. */
   registryCandidates: ResolvedPath[];
   backupSize: number;
   latestModifiedMs: number | null;

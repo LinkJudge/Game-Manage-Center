@@ -2,7 +2,7 @@
 //!
 //! 表结构（`gm.catalog/1`，本项目自建）：
 //! `games(id PK AUTOINCREMENT, pcgw_id UNIQUE, name_en, name_zh, install_dir,
-//! steam_appid, gog_appid, save_paths JSON, stores JSON)` + `catalog_meta` + `name_sources`。
+//! steam_appid, gog_appid, save_paths JSON, stores JSON)` + `catalog_meta` + `xhh_names`。
 //! 用自增 id 作主键，标题不再参与主键，改名不会撞键、也不会把不同作品并成一条。
 //! steam_appid/gog_appid 允许动态类型（历史数据里 gog 偶有带注释的文本），读取时统一转文本。
 
@@ -48,7 +48,7 @@ pub struct GameEntry {
     pub gog_id: Option<String>,
     pub platforms: Vec<String>,
     pub zh_cn: Option<String>,
-    /// 繁体中文名（Steam 官方 l=tchinese）；缺省时前端回退到 zh_cn
+    /// 繁体中文名（Steam 官方 l=tchinese）；缺省时繁体界面回退英文
     pub zh_hant: Option<String>,
     pub paths: SaveLocations,
 }
@@ -121,6 +121,7 @@ fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameRow> {
 
 pub struct Database {
     conn: Connection,
+    products: crate::products::ProductPolicy,
 }
 
 impl Database {
@@ -131,13 +132,41 @@ impl Database {
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
         .map_err(|e| format!("打开数据库失败: {e}"))?;
-        Ok(Self { conn })
+        let products = crate::products::ProductPolicy::load(&conn);
+        Ok(Self { conn, products })
     }
 
     pub fn total_games(&self) -> Result<i64, String> {
-        self.conn
-            .query_row("SELECT COUNT(*) FROM games", [], |row| row.get(0))
-            .map_err(|e| e.to_string())
+        self.conn.query_row("SELECT COUNT(*) FROM games",[],|row|row.get(0)).map_err(|e|e.to_string())
+    }
+
+    pub fn managed_game_count(&self) -> Result<i64, String> {
+        let mut stmt=self.conn.prepare("SELECT steam_appid FROM games").map_err(|e|e.to_string())?;
+        let rows=stmt.query_map([],|r|r.get::<_,Option<rusqlite::types::Value>>(0)).map_err(|e|e.to_string())?;
+        let mut count=0;
+        for row in rows { if self.products.allows_catalog_entry(value_to_text(row.map_err(|e|e.to_string())?).as_deref()) { count+=1; } }
+        Ok(count)
+    }
+
+    pub fn product_type(&self, id: &str) -> Option<&str> { self.products.kind(id) }
+    pub fn manages(&self, entry: &GameEntry) -> bool { self.products.allows_catalog_entry(entry.steam_id.as_deref()) }
+
+    /// 在激活下载库或用户库之前验证完整读取契约，拒绝旧结构与缺列的库。
+    pub fn validate_catalog(&self) -> Result<i64, String> {
+        let integrity: String = self.conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .map_err(|e| format!("数据库完整性检查失败: {e}"))?;
+        if integrity != "ok" {
+            return Err(format!("数据库损坏: {integrity}"));
+        }
+        self.conn.prepare(&format!("{SELECT_COLUMNS} LIMIT 0"))
+            .map_err(|e| format!("数据库结构不兼容，需要 gm.catalog/1 的游戏与简繁名称字段: {e}"))?;
+        let count = self.total_games()?;
+        if count == 0 {
+            return Err("数据库为空".to_string());
+        }
+        // 实读一行，避免字段虽存在但数据类型不符合读取契约。
+        self.list_games(None, 1, 0)?;
+        Ok(count)
     }
 
     /// 按标题（含中文名）模糊搜索，分页返回
@@ -163,6 +192,7 @@ impl Database {
         let sql = format!(
             "{SELECT_COLUMNS} WHERE name_en LIKE ?3 ESCAPE '\\' \
              OR name_zh LIKE ?3 ESCAPE '\\' \
+             OR name_zh_hant LIKE ?3 ESCAPE '\\' \
              ORDER BY name_en COLLATE NOCASE LIMIT ?1 OFFSET ?2"
         );
         let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -171,7 +201,48 @@ impl Database {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
-            .map(|rows| rows.into_iter().map(game_entry_from_row).collect())
+            .map(|rows| rows.into_iter().map(game_entry_from_row).filter(|g|self.manages(g)).collect())
+    }
+
+    /// Lightweight identity index for installed-game association; no path JSON.
+    pub fn install_identities(&self) -> Result<Vec<GameEntry>, String> {
+        let mut stmt = self.conn.prepare("SELECT pcgw_id,name_en,install_dir,steam_appid,gog_appid,name_zh,name_zh_hant FROM games").map_err(|e|e.to_string())?;
+        let rows = stmt.query_map([], |row| Ok(GameEntry {
+            pcgw_id:row.get(0)?, title:row.get(1)?, install_folder:row.get(2)?,
+            steam_id:value_to_text(row.get(3)?), gog_id:value_to_text(row.get(4)?),
+            platforms:vec![],zh_cn:row.get(5)?,zh_hant:row.get(6)?,paths:SaveLocations::default(),
+        })).map_err(|e|e.to_string())?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string()).map(|rows|rows.into_iter().filter(|g|self.manages(g)).collect())
+    }
+
+    /// Xbox/Store package families recorded in Windows save locations.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn xbox_package_ids(&self) -> Result<std::collections::HashMap<String, Vec<i64>>, String> {
+        let sql = format!("{SELECT_COLUMNS} WHERE stores LIKE '%\"Xbox\"%' AND save_paths LIKE '%Packages%'");
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
+        let mut by_package = std::collections::HashMap::<String, Vec<i64>>::new();
+        for row in rows {
+            let game = game_entry_from_row(row.map_err(|e| e.to_string())?);
+            if !self.manages(&game) {
+                continue;
+            }
+            for path in game.paths.win {
+                let mut folders = path.split(['\\', '/']);
+                while let Some(folder) = folders.next() {
+                    if folder.eq_ignore_ascii_case("Packages") {
+                        if let Some(family) = folders.next().filter(|name| name.contains('_')) {
+                            let ids = by_package.entry(family.to_ascii_lowercase()).or_default();
+                            if !ids.contains(&game.pcgw_id) {
+                                ids.push(game.pcgw_id);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(by_package)
     }
 
     /// 按 Steam AppID 批量查询（扫描首选路径）。
@@ -191,7 +262,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
-            .map(|rows| rows.into_iter().map(game_entry_from_row).collect())
+            .map(|rows| rows.into_iter().map(game_entry_from_row).filter(|g|self.manages(g)).collect())
     }
 
     /// 按安装目录名批量查询（快速扫描用；分块由调用方控制 ≤500）
@@ -210,32 +281,18 @@ impl Database {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
-            .map(|rows| rows.into_iter().map(game_entry_from_row).collect())
+            .map(|rows| rows.into_iter().map(game_entry_from_row).filter(|g|self.manages(g)).collect())
     }
 
     /// 全库 (title, zh_CN) 对，供修改器模块构建中文名索引（trainers::ZhNameIndex）。
     /// 无中文名的游戏也会返回（zh 为 None，索引侧自行过滤）。
     pub fn title_zh_pairs(&self) -> Result<Vec<(String, Option<String>)>, String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name_en, name_zh FROM games")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        Ok(self.install_identities()?.into_iter().map(|g|(g.title,g.zh_cn)).collect())
     }
 
     /// 全库 (title, zh_CN, zh_Hant)，供修改器索引同时建简繁两套
     pub fn title_names(&self) -> Result<Vec<TitleNameRow>, String> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT name_en, name_zh, name_zh_hant FROM games")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .map_err(|e| e.to_string())?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+        Ok(self.install_identities()?.into_iter().map(|g|(g.title,g.zh_cn,g.zh_hant)).collect())
     }
 
     /// 按游戏标题匹配（EA/R星等 install_folder 缺失时的兜底，目录名≈标题）
@@ -253,7 +310,7 @@ impl Database {
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
-            .map(|rows| rows.into_iter().map(game_entry_from_row).collect())
+            .map(|rows| rows.into_iter().map(game_entry_from_row).filter(|g|self.manages(g)).collect())
     }
 
     /// 全量读取（深度扫描用，按标题排序流式收集）
@@ -263,7 +320,7 @@ impl Database {
         let rows = stmt.query_map([], map_row).map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
-            .map(|rows| rows.into_iter().map(game_entry_from_row).collect())
+            .map(|rows| rows.into_iter().map(game_entry_from_row).filter(|g|self.manages(g)).collect())
     }
 
     /// 单游戏条目
@@ -273,7 +330,7 @@ impl Database {
         let mut rows = stmt.query([pcgw_id]).map_err(|e| e.to_string())?;
         match rows.next().map_err(|e| e.to_string())? {
             None => Ok(None),
-            Some(row) => Ok(Some(game_entry_from_row(map_row(row).map_err(|e| e.to_string())?))),
+            Some(row) => Ok(Some(game_entry_from_row(map_row(row).map_err(|e| e.to_string())?)).filter(|g|self.manages(g))),
         }
     }
 
@@ -399,5 +456,28 @@ mod tests {
             .unwrap_or(-1);
         // 0 组也合法；关键是这条 GROUP BY 不报错、主键不冲突
         assert!(dup >= 0);
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+    #[test]
+    fn catalog_validation_rejects_nonempty_legacy_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE games(title TEXT); INSERT INTO games VALUES('Old game');").unwrap();
+        let db = Database { products: crate::products::ProductPolicy::load(&conn), conn };
+        assert_eq!(db.total_games().unwrap(), 1);
+        assert!(db.validate_catalog().unwrap_err().contains("结构不兼容"));
+    }
+    #[test]
+    fn catalog_validation_and_traditional_search_accept_current_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE games(id INTEGER PRIMARY KEY, pcgw_id INTEGER, name_en TEXT, name_zh TEXT, name_zh_hant TEXT, install_dir TEXT, steam_appid INTEGER, gog_appid INTEGER, save_paths TEXT, stores TEXT);").unwrap();
+        let db = Database { products: crate::products::ProductPolicy::load(&conn), conn };
+        assert!(db.validate_catalog().is_err());
+        db.conn.execute("INSERT INTO games(pcgw_id,name_en,name_zh,name_zh_hant,save_paths,stores) VALUES(1,'Test','简体名','繁體名','{}','[]')", []).unwrap();
+        assert_eq!(db.validate_catalog().unwrap(), 1);
+        assert_eq!(db.list_games(Some("繁體名"),10,0).unwrap().len(), 1);
     }
 }

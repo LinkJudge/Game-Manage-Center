@@ -25,6 +25,10 @@ pub struct DetectedEnvironment {
     pub install_paths: Vec<InstallRoot>,
     /// Steam appid → 实际安装目录（来自 appmanifest_*.acf 的 installdir）
     pub steam_apps: HashMap<String, String>,
+    #[serde(skip)]
+    pub steam_last_played_ms: HashMap<String, u64>,
+    #[serde(skip)]
+    pub installed_games: Vec<crate::installed::InstalledGame>,
     pub steam_path: Option<String>,
     pub ubisoft_path: Option<String>,
     pub accounts: AccountIds,
@@ -200,6 +204,12 @@ pub fn detect_windows() -> DetectedEnvironment {
                                             appid.to_string(),
                                             install_path.to_string_lossy().to_string(),
                                         );
+                                        if let Some(played) = crate::vdf::acf_last_played_ms(&acf) {
+                                            env.steam_last_played_ms
+                                                .entry(appid.to_string())
+                                                .and_modify(|last| *last = (*last).max(played))
+                                                .or_insert(played);
+                                        }
                                     }
                                 }
                             }
@@ -388,6 +398,8 @@ pub fn detect_windows() -> DetectedEnvironment {
         };
         for sub in uninstall.enum_keys().flatten() {
             let Ok(entry) = uninstall.open_subkey(&sub) else { continue };
+            let title = entry.get_value::<String, _>("DisplayName").unwrap_or_default();
+            if title.is_empty() || crate::installed::tool_title(&title) { continue; }
             let publisher = entry
                 .get_value::<String, _>("Publisher")
                 .unwrap_or_default();
@@ -450,6 +462,7 @@ pub fn detect_windows() -> DetectedEnvironment {
     }
 
     env.install_paths = install_paths;
+    crate::installed::discover(&mut env);
     env
 }
 

@@ -16,7 +16,7 @@
 //   - platform：Availability 白名单商店（Steam/GOG/Epic/Xbox/EA/Ubisoft/Blizzard）
 const fs = require('fs');
 const path = require('path');
-const { extract, cleanPath } = require('./pcgw-extract');
+const { extract, cleanPath, isRegistryPath, scanBlocks } = require('./pcgw-extract');
 
 const ROOT = __dirname; // 本目录即管道根：database/ 与 .cache/ 都在它下面
 const CACHE_DIR = path.join(__dirname, '.cache');
@@ -35,6 +35,7 @@ const PAGES_FILE = getArg('--pages', null);
 
 // ---------- 工具 ----------
 const sanitizeFolder = (t) => t.replace(/[\\/:*?"<>|]/g, '').trim();
+const isDriveRoot = (path) => /^[a-z]:[\\/]*$/i.test(path);
 
 // 目录前缀去重：B 以 "A + 分隔符" 开头时 B 被父路径 A 覆盖而丢弃（作者库同款规则）。
 // 注意不归一化尾部分隔符：作者库里 "...dir\" 与其子文件并存（如 1000xResist），
@@ -58,13 +59,13 @@ function dedupPaths(arr) {
   });
 }
 
-function buildSaveLocation(rows) {
+function buildSaveLocation(rows, { keepNestedPaths = false } = {}) {
   // 每个桶是 [{path, kind}]，kind ∈ saves | config | reg（与 wiki 的 saves/config 模板对应）
   const buckets = { win: [], reg: [], mac: [], linux: [] };
   for (const r of rows) {
-    const p = cleanPath(r.path || ''); // 缓存记录可能仍带 {{note}} 等注释模板，统一清洗
-    if (!p) continue;
-    const isReg = /^HKEY_/i.test(p) || /^\{\{p\|(hkcu|hklm|wow64)\}\}/i.test(p);
+    const p = cleanPath(r.path || '', r.os); // 同步清洗较早的缓存记录
+    if (!p || isDriveRoot(p)) continue;
+    const isReg = isRegistryPath(p);
     if (isReg) {
       buckets.reg.push({ path: p, kind: 'reg' });
       continue;
@@ -75,8 +76,8 @@ function buildSaveLocation(rows) {
   }
 
   // 同一桶内去重：同名路径合并（类型优先保留 saves），再做目录前缀去重
-  const norm = (p) => p.toLowerCase().replace(/\//g, '\\');
   for (const key of Object.keys(buckets)) {
+    const norm = (p) => key === 'win' || key === 'reg' ? p.toLowerCase().replace(/\//g, '\\') : p;
     const kindOf = new Map();
     const byNorm = new Map();
     for (const { path, kind } of buckets[key]) {
@@ -89,10 +90,12 @@ function buildSaveLocation(rows) {
       }
     }
     let entries = [...byNorm.entries()].map(([np, path]) => ({ path, np, kind: kindOf.get(np) }));
-    // 目录前缀去重：子路径被父路径覆盖（不归一化尾部分隔符，与作者库行为一致）
-    entries = entries.filter((e) =>
-      !entries.some((o) => e.np !== o.np && e.np.startsWith(o.np + '\\')),
-    );
+    // 只合并同用途的路径，避免配置目录遮掉其中明确标注的存档文件。
+    if (!keepNestedPaths) {
+      entries = entries.filter((e) =>
+        !entries.some((o) => e.kind === o.kind && e.np !== o.np && e.np.startsWith(o.np + (key === 'win' || key === 'reg' ? '\\' : '/'))),
+      );
+    }
     buckets[key] = entries;
   }
 
@@ -114,8 +117,40 @@ function buildSaveLocation(rows) {
   return out;
 }
 
+function observeSavePaths(record) {
+  const text = record.wikitext;
+  if (!Number.isSafeInteger(record.revid) || record.revid <= 0 || typeof text !== 'string' ||
+      !text.trim() || /^\s*(?:\uFEFF)?#redirect\b/i.test(text)) return null;
+
+  const rows = [];
+  const unresolved = new Set();
+  for (const row of record.rows) {
+    let location = row.path.replace(/\{\{path\|/gi, '{{p|')
+      .replace(/^(\{\{p\|)(?:localappdata|appdata)\}\}[\\/]\.\.[\\/]LocalLow(?=[\\/]|$)/i,
+        '$1userprofile/appdata/locallow}}');
+    // PC booter and DOS pages sometimes name the whole floppy drive.
+    // Keep that source row in the archive and only scan game-specific files or folders.
+    if (isDriveRoot(location)) continue;
+    if (/^\.[\\/]/.test(location)) location = '{{p|game}}' + location.slice(1);
+    // RetroArch stores settings in one subdirectory per emulator core.
+    if (record.pageid === 141560) location = location.replace(/([\\/])<core name>(?=[\\/])/gi, '$1*');
+    const bucket = isRegistryPath(location) ? 'reg' : ['mac', 'linux'].includes(row.os) ? row.os : 'win';
+    if (!/^(?:\{\{p\|[^}]+\}\}[\\/][^\\/]|[a-z]:[\\/][^\\/]|\/[^/]|HKEY_[A-Z_]+[\\/][^\\/])/i.test(location) ||
+        /[<>\r\n]|\{\{(?!p\|)|(?:^|[\\/])\.\.(?:[\\/]|$)|^(?:\{\{p\|[^}]+\}\}|[a-z]:)[\\/][*?]+[\\/]*$/i.test(location)) {
+      unresolved.add(bucket);
+      continue;
+    }
+    rows.push({ ...row, path: location });
+  }
+
+  // Only a recognized game page can provide evidence that the lists are empty.
+  if (!rows.length && !unresolved.size && !scanBlocks(text, h => /^infobox[\s_]?game$/i.test(h)).length) return null;
+  return { save_location: JSON.stringify(buildSaveLocation(rows, { keepNestedPaths: true })), wiki_revision: record.revid,
+    unresolved_buckets: JSON.stringify([...unresolved]) };
+}
+
 const asId = (v) => {
-  if (v == null || v === '') return null;
+  if (v == null || v === '' || /^0+$/.test(v)) return null;
   return /^\d+$/.test(v) ? parseInt(v, 10) : v; // 纯数字转整数，其余原样保留（含 wiki 注释）
 };
 
@@ -142,7 +177,8 @@ function loadCacheRecords() {
   const enumErr = JSON.parse(fs.readFileSync(pagesFile, 'utf8')).error;
   if (enumErr) throw new Error('枚举阶段出错: ' + enumErr);
 
-  const files = fs.readdirSync(CACHE).filter((f) => /^batch_\d+\.json$/.test(f));
+  const files = fs.readdirSync(CACHE).filter((f) => /^batch_\d+\.json$/.test(f))
+    .sort((a, b) => Number(a.slice(6, -5)) - Number(b.slice(6, -5)));
   for (const f of files) {
     const arr = JSON.parse(fs.readFileSync(path.join(CACHE, f), 'utf8'));
     for (const rec of arr) records.push(rec);
@@ -150,7 +186,10 @@ function loadCacheRecords() {
   // 去重：同一 pageid 保留最后一条——批次按采集顺序编号，后写的批次（增量更新）
   // 覆盖先写的（redirect 去重场景下新旧记录本就相同，行为不变）
   const byId = new Map();
-  for (const rec of records) byId.set(rec.pageid, rec);
+  for (const cached of records) {
+    const rec = typeof cached.wikitext === 'string' ? { ...cached, ...extract(cached.pageid, cached.title, cached.wikitext) } : cached;
+    if ((rec.revid ?? 0) >= (byId.get(rec.pageid)?.revid ?? 0)) byId.set(rec.pageid, rec);
+  }
   return [...byId.values()];
 }
 
@@ -186,6 +225,7 @@ function buildRows(records, baseById) {
       steam_id: asId(rec.steamAppid),
       gog_id: asId(rec.gogcomId),
       save_location: JSON.stringify(loc),
+      ...observeSavePaths(rec),
       platform: rec.stores && rec.stores.length ? JSON.stringify(rec.stores) : null,
       zh_CN: (old && old.zh_CN) || null,
     });
@@ -281,8 +321,10 @@ function writeDb(rows, outPath) {
   });
 }
 
+module.exports = { buildSaveLocation, observeSavePaths };
+
 // ---------- 主流程 ----------
-(async () => {
+if (require.main === module) (async () => {
   console.log('加载旧库:', BASE_DB);
   const baseById = await loadBase(BASE_DB);
   console.log('旧库行数:', baseById.size);

@@ -1,0 +1,64 @@
+{
+  "431960": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-05T00:00:00Z"
+  },
+  "407060": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-15T12:55:00Z"
+  },
+  "5289710": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-15T12:55:00Z"
+  },
+  "1118310": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-15T12:55:00Z"
+  },
+  "508690": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-26T13:39:39+00:00",
+    "source_url": "https://store.steampowered.com/app/508690/?l=english",
+    "webpage_sha256": "acda037f4f94201234634c4536a257dd3d2520d47f8f293d0f85a77056c00123"
+  },
+  "2877690": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-26T13:41:09+00:00",
+    "source_url": "https://store.steampowered.com/app/2877690/?l=english",
+    "webpage_sha256": "ec925b6981ca772a70686ed90279dee299499ba71615a2fa564e9c2f5a6e12fd"
+  },
+  "322410": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-26T15:54:48+00:00",
+    "source_url": "https://store.steampowered.com/app/322410/?l=english",
+    "webpage_sha256": "19a31622c15afd414b39f3aac53b9b51a2b61f77010580e79cfd2cccdaa36072"
+  },
+  "1095710": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-26T16:03:36+00:00",
+    "source_url": "https://store.steampowered.com/app/1095710/?l=english",
+    "webpage_sha256": "be5d75f73901dfa219d32ed9f762fddf61cd73a2f324ea16ff81f464b0520661"
+  },
+  "533970": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-26T16:21:29+00:00",
+    "source_url": "https://store.steampowered.com/app/533970/?l=english",
+    "webpage_sha256": "19f338ec377db17fb6b6f543c15c19fdb6e56a744febab9c087e1f3cd9e9a0cd"
+  },
+  "779960": {
+    "product_type": "application",
+    "source": "manual_review",
+    "observed_at": "2026-11-26T17:14:07+00:00",
+    "source_url": "https://store.steampowered.com/app/779960/?l=english",
+    "webpage_sha256": "49cf1fff85211dcedad36bac86975cf7d0efbf8d8dde8feb225e96cb1035b9a2"
+  }
+}

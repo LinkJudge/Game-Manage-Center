@@ -71,7 +71,7 @@ fn resolve_restore_destination(
             }
             "steam" => env.steam_path.clone().filter(|s| !s.is_empty()),
             "uplay" | "ubisoftconnect" => env.ubisoft_path.clone().filter(|s| !s.is_empty()),
-            _ => paths::resolve_one(&normalized, env.platform, &|k: &str| std::env::var(k).ok(), home),
+            _ => paths::resolve_one(&normalized, env.platform, &paths::game_env, home),
         };
 
         match resolved {
@@ -327,7 +327,9 @@ mod tests {
         DetectedEnvironment {
             platform: crate::platform::Platform::Windows,
             install_paths: vec![],
+            installed_games: vec![],
             steam_apps: Default::default(),
+            steam_last_played_ms: Default::default(),
             steam_path: Some("C:\\Steam".into()),
             ubisoft_path: None,
             accounts: Default::default(),

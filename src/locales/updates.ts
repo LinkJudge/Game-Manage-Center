@@ -1,0 +1,36 @@
+export const updatesZh = {
+  "update.checking": "正在检查更新",
+  "update.checkDescription": "正在获取版本信息，请稍候。",
+  "update.checkFailed": "无法完成更新检查，请重试。",
+  "update.required": "需要更新软件",
+  "update.requiredDescription": "当前版本已停止支持，请更新至 v{version} 或更高版本后继续使用。",
+  "update.exit": "退出",
+  "update.install": "更新软件",
+  "update.retry": "重试",
+  "update.openFailed": "无法打开下载页面，请检查默认浏览器后重试。",
+  "update.exitFailed": "无法退出，请关闭应用窗口。",
+};
+export const updatesEn = {
+  "update.checking": "Checking for updates",
+  "update.checkDescription": "Getting version information. Please wait.",
+  "update.checkFailed": "Unable to check for updates. Please try again.",
+  "update.required": "Update required",
+  "update.requiredDescription": "This version is no longer supported. Update to v{version} or later to continue.",
+  "update.exit": "Exit",
+  "update.install": "Update software",
+  "update.retry": "Retry",
+  "update.openFailed": "Unable to open the download page. Check your default browser and try again.",
+  "update.exitFailed": "Unable to exit. Please close the application window.",
+};
+export const updatesHant = {
+  "update.checking": "正在檢查更新",
+  "update.checkDescription": "正在取得版本資訊，請稍候。",
+  "update.checkFailed": "無法完成更新檢查，請重試。",
+  "update.required": "需要更新軟體",
+  "update.requiredDescription": "目前版本已停止支援，請更新至 v{version} 或更新版本後繼續使用。",
+  "update.exit": "退出",
+  "update.install": "更新軟體",
+  "update.retry": "重試",
+  "update.openFailed": "無法開啟下載頁面，請檢查預設瀏覽器後重試。",
+  "update.exitFailed": "無法退出，請關閉應用程式視窗。",
+};

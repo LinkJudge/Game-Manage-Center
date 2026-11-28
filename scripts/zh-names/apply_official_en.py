@@ -9,7 +9,7 @@
 
 用法：
   python scripts/zh-names/apply_official_en.py --dry-run   # 只看会改多少
-  python scripts/zh-names/apply_official_en.py             # 真写库（自动备份）
+  原写入入口已停用；使用 rebuild_names.py 统一预览与写入，保留语言过滤和多页面保护。
 """
 
 from __future__ import annotations
@@ -22,8 +22,8 @@ from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-DB = ROOT / "src-tauri" / "resources" / "database.db"
-BACKUP_DIR = ROOT.parent / ".workbuddy" / "database-backups"
+DB = ROOT / "scripts" / "pcgw" / "database" / "gmc-dev-full.db"
+BACKUP_DIR = ROOT.parent / ".workbuddy-backup" / "database-history" / "current"
 
 
 def backup() -> Path:
@@ -43,6 +43,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="把 name_en 换成 Steam 官方英文名")
     ap.add_argument("--dry-run", action="store_true", help="只统计不写库")
     args = ap.parse_args()
+    if not args.dry_run:
+        print("旧英文批量替换写入入口已停用，避免将合集商品名覆盖到单作。请先使用 rebuild_names.py 预览，确认后由统一入口处理。")
+        return 2
 
     official = {}
     conn = sqlite3.connect(DB, timeout=30)

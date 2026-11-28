@@ -22,7 +22,7 @@ export const dialogsZh: Record<string, string> = {
   // 自定义游戏弹窗
   "dialogs.custom.title": "自定义游戏",
   "dialogs.custom.desc":
-    "把任意文件夹、文件或注册表项加入备份系统。路径支持占位符（如 {{p|appdata}}），跨机器可用。",
+    "添加游戏的存档或设置文件、文件夹。路径支持占位符（如 {{p|appdata}}），跨机器可用。",
   "dialogs.custom.pathCount": "{count} 条路径",
   "dialogs.custom.deleteTip": "删除此自定义游戏",
   "dialogs.custom.empty": "还没有自定义游戏",
@@ -30,7 +30,6 @@ export const dialogsZh: Record<string, string> = {
   "dialogs.custom.namePlaceholder": "例如：我的 Mod 版 Minecraft",
   "dialogs.custom.kind.folder": "文件夹",
   "dialogs.custom.kind.file": "文件",
-  "dialogs.custom.kind.reg": "注册表",
   "dialogs.custom.browse": "浏览",
   "dialogs.custom.removeRow": "移除此行",
   "dialogs.custom.addPath": "添加一条路径",
@@ -101,7 +100,7 @@ export const dialogsEn: Record<string, string> = {
 
   "dialogs.custom.title": "Custom games",
   "dialogs.custom.desc":
-    "Add any folder, file or registry key to the backup system. Paths support placeholders such as {{p|appdata}}, so they keep working on another machine.",
+    "Add game save or settings files and folders. Paths support placeholders such as {{p|appdata}}, so they keep working on another machine.",
   "dialogs.custom.pathCount": "{count} paths",
   "dialogs.custom.deleteTip": "Delete this custom game",
   "dialogs.custom.empty": "No custom games yet",
@@ -109,7 +108,6 @@ export const dialogsEn: Record<string, string> = {
   "dialogs.custom.namePlaceholder": "e.g. My modded Minecraft",
   "dialogs.custom.kind.folder": "Folder",
   "dialogs.custom.kind.file": "File",
-  "dialogs.custom.kind.reg": "Registry",
   "dialogs.custom.browse": "Browse",
   "dialogs.custom.removeRow": "Remove this path",
   "dialogs.custom.addPath": "Add a path",

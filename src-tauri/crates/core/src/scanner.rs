@@ -4,20 +4,20 @@
 //! 1. 枚举所有游戏库根目录的直接子目录 → "目录名 → 路径"映射（首个根目录优先）
 //! 2. 数据库按 install_folder IN (目录名) 查出真正已安装的游戏（分块查询，
 //!    规避 SQLite 变量数上限）
-//! 3. 只对已安装游戏做模板解析 + 大小统计，未安装游戏不跑 glob
+//! 3. 解析已安装、之前扫到以及备份历史中的游戏；深扫再检查其余目录条目
 //!
 //! 单游戏扫描：每个模板解析出的具体路径若实测大小 > 0 则纳入；
-//! reg 桶仅 Windows 参与（先出候选，键存在性由 scanner 过滤）。
+//! 只检测文件存档和设置，不探测 reg 桶；安装识别的注册表读取由 detect 负责。
 
 use crate::database::{Database, GameEntry};
 use crate::custom::CustomGame;
 use crate::detect::{InstallRoot, DetectedEnvironment};
+use crate::installed::InstalledGame;
 use crate::platform::Platform;
-use crate::resolve::{
-    resolve_registry_template, resolve_template, AccountIds, ResolveContext, ResolvedPath,
-};
+use crate::resolve::{resolve_template, ResolveContext, ResolvedPath};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -60,30 +60,124 @@ pub fn walk_size(path: &Path) -> (u64, Option<u64>) {
 /// 游戏库根目录 → 直接子目录 → (平台, 路径) 列表。
 /// 同一游戏目录可同时出现在多个平台库下（多平台安装检测的依据）；
 /// 同平台内首个根目录优先。
-pub fn build_install_folder_map(
-    roots: &[InstallRoot],
-) -> HashMap<String, Vec<(String, String)>> {
-    let mut map: HashMap<String, Vec<(String, String)>> = HashMap::new();
+pub fn build_install_folder_map(roots: &[InstallRoot]) -> HashMap<String, Vec<(String, String)>> {
+    index_install_folders(roots).0
+}
+
+type InstallFolders = HashMap<String, Vec<(String, String)>>;
+
+fn index_install_folders(roots: &[InstallRoot]) -> (InstallFolders, Vec<InstallRoot>) {
+    let mut map = InstallFolders::new();
+    let mut incomplete = Vec::new();
     for root in roots {
-        let Ok(entries) = std::fs::read_dir(&root.path) else {
-            continue;
+        let entries = match std::fs::read_dir(&root.path) {
+            Ok(entries) => entries,
+            Err(err) => {
+                if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+                    incomplete.push(root.clone());
+                }
+                continue;
+            }
         };
-        for entry in entries.flatten() {
-            if entry.metadata().map(|m| m.is_dir()).unwrap_or(false) {
+        let mut fully_listed = true;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                fully_listed = false;
+                continue;
+            };
+            let path = entry.path();
+            let is_dir = match entry.file_type() {
+                Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+                _ => match path.metadata() {
+                    Ok(metadata) => metadata.is_dir(),
+                    Err(err) => {
+                        fully_listed &= err.kind() == ErrorKind::NotFound;
+                        false
+                    }
+                },
+            };
+            if is_dir {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let list = map.entry(name).or_default();
                 if !list.iter().any(|(p, _)| p == &root.platform) {
-                    list.push((root.platform.clone(), entry.path().to_string_lossy().to_string()));
+                    list.push((root.platform.clone(), path.to_string_lossy().to_string()));
                 }
             }
         }
+        if !fully_listed {
+            incomplete.push(root.clone());
+        }
     }
-    map
+    (map, incomplete)
+}
+
+struct ScanIndex<'a> {
+    by_folder: InstallFolders,
+    incomplete_roots: Vec<InstallRoot>,
+    names: HashSet<String>,
+    aliases: HashMap<String, Option<String>>,
+    installed_by_id: HashMap<i64, Vec<&'a InstalledGame>>,
+}
+
+impl<'a> ScanIndex<'a> {
+    fn new(bound: &'a DetectedEnvironment) -> Self {
+        let (by_folder, incomplete_roots) = index_install_folders(&bound.install_paths);
+        let names = by_folder.keys().map(|name| name.to_ascii_lowercase()).collect();
+        let mut aliases: HashMap<String, Option<String>> = HashMap::new();
+        for (name, entries) in &by_folder {
+            let key = crate::installed::edition_key(name);
+            if key.is_empty() { continue; }
+            for (_, path) in entries {
+                aliases.entry(key.clone()).and_modify(|previous| {
+                    if previous.as_ref() != Some(path) { *previous = None; }
+                }).or_insert_with(|| Some(path.clone()));
+            }
+        }
+        let mut installed_by_id: HashMap<i64, Vec<&InstalledGame>> = HashMap::new();
+        for game in &bound.installed_games {
+            match game.catalog_ids.as_deref().expect("catalog binding populates game IDs") {
+                [] => installed_by_id.entry(crate::installed::local_id(game)).or_default().push(game),
+                ids => {
+                    for &id in ids {
+                        installed_by_id.entry(id).or_default().push(game);
+                    }
+                }
+            }
+        }
+        Self { by_folder, incomplete_roots, names, aliases, installed_by_id }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.names.contains(&name.to_ascii_lowercase())
+    }
+
+    fn candidate_roots<'r>(&'r self, name: &str, roots: &'r [InstallRoot]) -> &'r [InstallRoot] {
+        // Nested paths and Windows aliases need the filesystem's own lookup.
+        if self.contains(name) || !name.is_ascii() || name.contains(['/', '\\', ':', '~']) || name.ends_with([' ', '.']) {
+            roots
+        } else {
+            // A failed listing does not prove a particular child is inaccessible.
+            &self.incomplete_roots
+        }
+    }
+
+    fn game_dir(&self, name: &str, roots: &[InstallRoot]) -> Option<String> {
+        let (direct, _) = find_installed(name, self.candidate_roots(name, roots));
+        direct.or_else(|| self.aliases.get(&crate::installed::edition_key(name)).cloned().flatten())
+    }
 }
 
 /// 单游戏安装路径判定：首个命中的根目录
 pub fn find_install_path(install_folder: &str, roots: &[InstallRoot]) -> Option<String> {
-    find_installed(install_folder, roots).0
+    let direct = find_installed(install_folder, roots).0;
+    if direct.is_some() { return direct; }
+    let wanted = crate::installed::edition_key(install_folder);
+    if wanted.is_empty() { return None; }
+    let mut matches: Vec<String> = build_install_folder_map(roots).into_iter()
+        .filter(|(folder,_)|crate::installed::edition_key(folder)==wanted)
+        .flat_map(|(_,paths)|paths.into_iter().map(|(_,path)|path)).collect();
+    matches.sort();matches.dedup();
+    (matches.len()==1).then(||matches.remove(0))
 }
 
 /// 单游戏安装检测：返回（首个安装路径, 全部安装平台，按检测顺序去重）
@@ -134,7 +228,7 @@ fn dir_has_any_file(dir: &Path, depth: u32) -> bool {
 /// 带核验的安装检测（扫描用，剔除卸载残留误判）：
 /// - Steam：已知 steam_id 时以 appmanifest 为准——卸载时 Steam 会删掉 acf，
 ///   之后残留在 steamapps/common 的同名文件夹不再算作已安装；
-/// - 其他平台 / 未知 steam_id：文件夹必须真实含文件（空目录树不算已安装）
+/// - 已支持的其他启动器要求可执行文件。其余目录需有实际文件。
 pub fn find_installed_verified(
     install_folder: &str,
     roots: &[InstallRoot],
@@ -164,7 +258,12 @@ pub fn find_installed_verified(
             continue;
         }
         let candidate = Path::new(&root.path).join(install_folder);
-        if candidate.is_dir() && dir_has_any_file(&candidate, 0) {
+        let installed = if matches!(root.platform.as_str(), "EA" | "Xbox" | "Epic" | "GOG") {
+            crate::installed::has_game_executable(&candidate)
+        } else {
+            candidate.is_dir() && dir_has_any_file(&candidate, 0)
+        };
+        if installed {
             if first_path.is_none() {
                 first_path = Some(candidate.to_string_lossy().to_string());
             }
@@ -181,10 +280,18 @@ pub fn find_installed_verified(
 #[serde(rename_all = "camelCase")]
 pub struct ScannedGame {
     pub entry: GameEntry,
+    /// False for a discovered installation with no unambiguous catalog match.
+    pub catalog_matched: bool,
+    pub product_type: Option<String>,
     pub install_path: Option<String>,
+    pub install_paths: Vec<String>,
+    pub package_families: Vec<String>,
+    pub installed_at_ms: Option<u64>,
+    pub last_played_ms: Option<u64>,
     /// 实际安装了该游戏的平台（多平台都装了则有多个）
     pub installed_platforms: Vec<String>,
     pub resolved_files: Vec<ResolvedPath>,
+    /// Legacy IPC field retained for cache compatibility; current scans leave it empty.
     pub registry_candidates: Vec<ResolvedPath>,
     pub backup_size: u64,
     pub latest_modified_ms: Option<u64>,
@@ -198,29 +305,6 @@ pub struct ScanOutput {
     pub detected_folders: usize,
     /// true = 深度扫描（含已卸载游戏的残留存档）
     pub deep: bool,
-}
-
-/// 注册表键是否存在（reg.exe 导出的前置校验；非 Windows 恒 false）
-pub fn registry_key_exists(path: &str) -> bool {    #[cfg(target_os = "windows")]
-    {
-        let (hive_str, subkey) = match path.split_once('\\') {
-            Some(v) => v,
-            None => return false,
-        };
-        let hive = match hive_str.to_uppercase().as_str() {
-            "HKEY_CURRENT_USER" => winreg::enums::HKEY_CURRENT_USER,
-            "HKEY_LOCAL_MACHINE" => winreg::enums::HKEY_LOCAL_MACHINE,
-            _ => return false,
-        };
-        winreg::RegKey::predef(hive)
-            .open_subkey(subkey)
-            .is_ok()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = path;
-        false
-    }
 }
 
 /// 过宽模板防护：解析结果恰好是用户根目录（主目录/Documents/AppData 各级/
@@ -249,7 +333,7 @@ pub fn is_protected_root(path: &str, platform: Platform, home: &Path) -> bool {
         return true;
     }
     PROTECTED.iter().any(|token| {
-        crate::paths::resolve_one(token, platform, &|k| std::env::var(k).ok(), home)
+        crate::paths::resolve_one(token, platform, &crate::paths::game_env, home)
             .map(|p| norm(&p) == target)
             .unwrap_or(false)
     })
@@ -286,69 +370,139 @@ fn dedup_subpaths(paths: &mut Vec<ResolvedPath>) {
     *paths = kept.into_iter().map(|(_, p)| p).collect();
 }
 
-/// 单游戏完整解析：文件桶按当前平台，reg 桶仅 Windows
+/// 单游戏文件解析：仅扫描当前平台的存档、设置文件，忽略注册表路径。
 pub fn scan_game(
     entry: &GameEntry,
     env: &DetectedEnvironment,
     home: &Path,
     all_accounts: bool,
 ) -> ScannedGame {
-    let (install_path, installed_platforms) = entry
+    let installs = env.installed_games.iter().filter(|game| crate::installed::matches(entry, game));
+    scan_game_with_installs(entry, env, home, all_accounts, None, installs)
+}
+
+fn scan_indexed_game(
+    entry: &GameEntry,
+    env: &DetectedEnvironment,
+    home: &Path,
+    all_accounts: bool,
+    index: &ScanIndex<'_>,
+) -> ScannedGame {
+    let installs = index.installed_by_id.get(&entry.pcgw_id).into_iter().flatten().copied();
+    scan_game_with_installs(entry, env, home, all_accounts, Some(index), installs)
+}
+
+fn scan_game_with_installs<'a>(
+    entry: &GameEntry,
+    env: &DetectedEnvironment,
+    home: &Path,
+    all_accounts: bool,
+    folders: Option<&ScanIndex<'_>>,
+    installs: impl Iterator<Item = &'a InstalledGame>,
+) -> ScannedGame {
+    let (bucket, kinds): (&[String], &[String]) = match env.platform {
+        Platform::Windows => (&entry.paths.win, &entry.paths.win_kinds),
+        Platform::MacOS => (&entry.paths.mac, &entry.paths.mac_kinds),
+        Platform::Linux => (&entry.paths.linux, &entry.paths.linux_kinds),
+    };
+    let (mut install_path, mut installed_platforms) = entry
         .install_folder
         .as_deref()
         .map(|folder| {
+            let roots = folders.map_or(env.install_paths.as_slice(), |index| {
+                index.candidate_roots(folder, &env.install_paths)
+            });
             find_installed_verified(
                 folder,
-                &env.install_paths,
+                roots,
                 entry.steam_id.as_deref(),
                 &env.steam_apps,
             )
         })
         .unwrap_or((None, Vec::new()));
 
+    let mut product_type = None;
+    let mut registered_install_date = None;
+    let mut ea_install = false;
+    let mut install_paths: Vec<_> = install_path.iter().cloned().collect();
+    let mut package_families = Vec::new();
+    for game in installs {
+        if Path::new(&game.path).is_dir() {
+            if game.product_type.is_some() { product_type=game.product_type.clone(); }
+            if install_path.is_none() { install_path = Some(game.path.clone()); }
+            let game_path = crate::installed::path_key(&game.path);
+            if !install_paths.iter().any(|path| crate::installed::path_key(path) == game_path) {
+                install_paths.push(game.path.clone());
+            }
+            if let Some(family) = &game.package_family {
+                if !package_families.contains(family) {
+                    package_families.push(family.clone());
+                }
+            }
+            if install_path.as_deref().is_some_and(|path| crate::installed::path_key(path) == game_path) {
+                registered_install_date = registered_install_date.or(game.installed_at_ms);
+                ea_install |= game.platform == "EA";
+            }
+            if !installed_platforms.contains(&game.platform) { installed_platforms.push(game.platform.clone()); }
+        }
+    }
+
     // {{p|game}} 的解析目录与"是否已安装"解耦：未判安装时回退到残留的同名文件夹——
     // 卸载后留在安装目录里的存档仍能扫到（模板只匹配真实存在的文件，
     // 文件夹真为空时不会解析出任何结果，不会误判）
     let game_dir = install_path.clone().or_else(|| {
-        entry
-            .install_folder
-            .as_deref()
-            .and_then(|f| find_install_path(f, &env.install_paths))
+        let folder = entry.install_folder.as_deref()?;
+        if !bucket.iter().any(|template| {
+            let text = template.to_ascii_lowercase();
+            text.contains("{{p|game}}") || text.contains("{{path|game}}")
+        }) { return None; }
+        match folders {
+            Some(index) => index.game_dir(folder, &env.install_paths),
+            None => find_install_path(folder, &env.install_paths),
+        }
     });
 
-    let accounts: AccountIds = env.accounts.clone();
     let steam_path = env.steam_path.clone();
     let ubisoft_path = env.ubisoft_path.clone();
+    // A catalog row that only names the install root cannot identify save data.
+    // Include every detected installation and the fallback for uninstalled games.
+    let install_keys: Vec<_> = install_paths.iter().chain(game_dir.iter())
+        .map(|p| crate::installed::path_key(p)).collect();
     let ctx = ResolveContext {
         platform: env.platform,
-        env: &|key: &str| std::env::var(key).ok(),
+        env: &crate::paths::game_env,
         home,
         game_dir,
         steam_dir: steam_path,
         ubisoft_dir: ubisoft_path,
-        accounts: &accounts,
+        accounts: &env.accounts,
         all_accounts,
     };
 
     let mut resolved_files = Vec::new();
-    let mut registry_candidates = Vec::new();
     let mut backup_size = 0u64;
     let mut latest_modified_ms: Option<u64> = None;
 
-    let (bucket, kinds): (&[String], &[String]) = match env.platform {
-        Platform::Windows => (&entry.paths.win, &entry.paths.win_kinds),
-        Platform::MacOS => (&entry.paths.mac, &entry.paths.mac_kinds),
-        Platform::Linux => (&entry.paths.linux, &entry.paths.linux_kinds),
-    };
     // 先收集全部模板的解析结果，再合并（大小统计必须在去重之后，否则子路径重复计入）
     let mut candidates: Vec<ResolvedPath> = Vec::new();
     for (idx, template) in bucket.iter().enumerate() {
+        if entry.pcgw_id > 0 && !template.starts_with("{{") && !Path::new(template).is_absolute() {
+            continue;
+        }
         // 类型与路径数组平行（saves/config），缺失时按存档兜底
         let content_kind = kinds.get(idx).cloned().unwrap_or_else(|| "saves".to_string());
         for mut resolved in resolve_template(template, &ctx) {
             // 过宽模板防护：整目录垃圾模板（Documents 根等）直接跳过
             if is_protected_root(&resolved.resolved, env.platform, home) {
                 continue;
+            }
+            if entry.pcgw_id > 0 {
+                let target = crate::installed::path_key(&resolved.resolved);
+                if !Path::new(&resolved.resolved).is_absolute()
+                    || install_keys.iter().any(|install| install == &target
+                        || install.strip_prefix(&target).is_some_and(|rest| rest.starts_with('/'))) {
+                    continue;
+                }
             }
             resolved.content_kind = content_kind.clone();
             candidates.push(resolved);
@@ -366,27 +520,82 @@ pub fn scan_game(
         }
     }
 
-    if env.platform.supports_registry() {
-        for template in &entry.paths.reg {
-            for mut resolved in resolve_registry_template(template, &ctx) {
-                // 键不存在的候选无法导出（reg.exe 会失败），直接过滤
-                if registry_key_exists(&resolved.resolved) {
-                    resolved.content_kind = "reg".to_string();
-                    registry_candidates.push(resolved);
-                }
-            }
-        }
-    }
-
+    let installed_at_ms = install_path.as_deref().and_then(|path| installation_date_ms(path, registered_install_date, ea_install));
+    let last_played_ms = entry.steam_id.as_ref()
+        .and_then(|id| env.steam_last_played_ms.get(id).copied());
     ScannedGame {
         entry: entry.clone(),
+        catalog_matched: entry.pcgw_id > -(1i64 << 50),
+        product_type,
         install_path,
+        install_paths,
+        package_families,
+        installed_at_ms,
+        last_played_ms,
         installed_platforms,
         resolved_files,
-        registry_candidates,
+        registry_candidates: Vec::new(),
         backup_size,
         latest_modified_ms,
     }
+}
+
+fn installation_created_ms(path: &str) -> Option<u64> {
+    let created = std::fs::metadata(path).ok()?.created().ok()?;
+    u64::try_from(created.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+fn ea_install_completed_ms(path: &Path) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const TAIL_LENGTH: u64 = 16 * 1024;
+    const EXIT_MARKER: &str = "Installer finished with exit code:";
+    let mut log = std::fs::File::open(path.join("__Installer").join("InstallLog.txt")).ok()?;
+    let metadata = log.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut bom = [0; 2];
+    log.read_exact(&mut bom).ok()?;
+    let utf16 = matches!(bom, [0xff, 0xfe] | [0xfe, 0xff]);
+    let start = metadata.len().saturating_sub(TAIL_LENGTH);
+    let start = if utf16 { start - start % 2 } else { start };
+    log.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    log.take(TAIL_LENGTH).read_to_end(&mut tail).ok()?;
+    let text = if utf16 {
+        let (words, _) = tail.as_chunks::<2>();
+        let chars: Vec<_> = words.iter().copied().map(|bytes| {
+            if bom[0] == 0xff { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) }
+        }).collect();
+        String::from_utf16_lossy(&chars)
+    } else {
+        String::from_utf8_lossy(&tail).into_owned()
+    };
+    let (_, result) = text.rsplit_once(EXIT_MARKER)?;
+    if result.lines().next()?.trim() != "0" {
+        return None;
+    }
+    let completed = metadata.modified().ok()?;
+    u64::try_from(completed.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
+}
+
+fn installation_date_ms(path: &str, registered: Option<u64>, ea_install: bool) -> Option<u64> {
+    if ea_install {
+        // EA can create the game directory hours before it has finished downloading.
+        if let Some(completed) = ea_install_completed_ms(Path::new(path)) {
+            return Some(completed);
+        }
+    }
+    let created = installation_created_ms(path);
+    let Some(registered) = registered else { return created; };
+    // The recorded date has no time of day. Keep the better precision if
+    // the folder was created on that same local day.
+    let local_date = |ms: u64| {
+        chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)
+            .map(|date| date.with_timezone(&chrono::Local).date_naive())
+    };
+    created.filter(|&ms| local_date(ms) == local_date(registered)).or(Some(registered))
 }
 
 /// 确保 entry.install_folder 可用于匹配：
@@ -394,11 +603,11 @@ pub fn scan_game(
 /// 3) 否则用"标题≈目录名"兜底。
 fn ensure_install_folder(
     entry: &mut GameEntry,
-    folder_keys: &[&str],
+    folders: &ScanIndex<'_>,
     steam_apps: &HashMap<String, String>,
 ) {
     if let Some(f) = entry.install_folder.as_deref() {
-        if folder_keys.iter().any(|k| k.eq_ignore_ascii_case(f)) {
+        if folders.contains(f) {
             return;
         }
     }
@@ -423,11 +632,37 @@ pub fn quick_scan(
     all_accounts: bool,
     customs: &[CustomGame],
 ) -> Result<ScanOutput, String> {
-    let folder_map = build_install_folder_map(&env.install_paths);
-    let folder_keys: Vec<&str> = folder_map.keys().map(String::as_str).collect();
-    let folders: Vec<&str> = folder_keys.clone();
+    quick_scan_with_history(db, env, home, all_accounts, customs, &[])
+}
+
+/// Check current saves for previously seen games and games with backups.
+pub fn quick_scan_with_history(
+    db: &Database,
+    env: &DetectedEnvironment,
+    home: &Path,
+    all_accounts: bool,
+    customs: &[CustomGame],
+    known_ids: &[i64],
+) -> Result<ScanOutput, String> {
+    let bound = crate::installed::bind_catalog(db, env)?;
+    let folders = ScanIndex::new(&bound);
+    quick_scan_bound(db, &bound, home, all_accounts, customs, known_ids, &folders)
+}
+
+fn quick_scan_bound(
+    db: &Database,
+    env: &DetectedEnvironment,
+    home: &Path,
+    all_accounts: bool,
+    customs: &[CustomGame],
+    known_ids: &[i64],
+    index: &ScanIndex<'_>,
+) -> Result<ScanOutput, String> {
+    let folders: Vec<&str> = index.by_folder.keys().map(String::as_str).collect();
+    let scan_entry = |entry: &GameEntry| scan_indexed_game(entry, env, home, all_accounts, index);
 
     let mut games = Vec::new();
+    let mut seen_ids = HashSet::new();
     let mut matched_folders: Vec<String> = Vec::new();
 
     // ① 先按 Steam AppID 精确匹配。
@@ -436,22 +671,22 @@ pub fn quick_scan(
     let installed_ids: Vec<&str> = env.steam_apps.keys().map(String::as_str).collect();
     for chunk in installed_ids.chunks(500) {
         for mut entry in db.list_games_by_steam_ids(chunk)? {
-            ensure_install_folder(&mut entry, &folder_keys, &env.steam_apps);
+            ensure_install_folder(&mut entry, index, &env.steam_apps);
             if let Some(f) = &entry.install_folder {
                 matched_folders.push(f.clone());
             }
-            games.push(scan_game(&entry, env, home, all_accounts));
+            if seen_ids.insert(entry.pcgw_id) { games.push(scan_entry(&entry)); }
         }
     }
 
     // ② 再按安装目录名匹配（覆盖非 Steam 平台、以及库里没有 AppID 的记录）
     for chunk in folders.chunks(500) {
         for mut entry in db.list_games_by_install_folder(chunk)? {
-            ensure_install_folder(&mut entry, &folder_keys, &env.steam_apps);
+            ensure_install_folder(&mut entry, index, &env.steam_apps);
             if let Some(f) = &entry.install_folder {
                 matched_folders.push(f.clone());
             }
-            games.push(scan_game(&entry, env, home, all_accounts));
+            if seen_ids.insert(entry.pcgw_id) { games.push(scan_entry(&entry)); }
         }
     }
 
@@ -463,30 +698,75 @@ pub fn quick_scan(
         .collect();
     for chunk in unmatched.chunks(500) {
         for mut entry in db.list_games_by_titles(chunk)? {
-            ensure_install_folder(&mut entry, &folder_keys, &env.steam_apps);
-            games.push(scan_game(&entry, env, home, all_accounts));
+            ensure_install_folder(&mut entry, index, &env.steam_apps);
+            if seen_ids.insert(entry.pcgw_id) { games.push(scan_entry(&entry)); }
         }
     }
 
-    // 兜底匹配可能与主匹配命中同一游戏（另一目录名恰好等于其标题），按 id 去重保序
-    let mut seen_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
-    games.retain(|g| seen_ids.insert(g.entry.pcgw_id));
+    // Launcher identities and edition-directory aliases. Index lightweight
+    // identities once; do not load every game's paths or fuzzy-match sequels.
+    if !env.installed_games.is_empty() {
+        let mut occupied: HashSet<i64> = customs.iter().map(|g| g.id).collect();
+        for installed in &env.installed_games {
+            if !Path::new(&installed.path).is_dir() { continue; }
+            let ids = installed.catalog_ids.clone().unwrap_or_default();
+            if !ids.is_empty() {
+                for id in ids {
+                    if !seen_ids.insert(id) { continue; }
+                    if let Some(mut entry) = db.get_game(id)? {
+                        ensure_install_folder(&mut entry, index, &env.steam_apps);
+                        games.push(scan_entry(&entry));
+                    }
+                }
+            } else if !installed.catalog_only && installed.product_type.as_deref().is_some_and(crate::products::is_game_type) {
+                let mut id = crate::installed::local_id(installed);
+                while !occupied.insert(id) { id -= 1; }
+                let entry = GameEntry {
+                    title:installed.title.clone(),pcgw_id:id,
+                    install_folder:Path::new(&installed.path).file_name().map(|f|f.to_string_lossy().into_owned()),
+                    steam_id:installed.steam_id.clone(),gog_id:installed.gog_id.clone(),
+                    platforms:vec![installed.platform.clone()],zh_cn:None,zh_hant:None,
+                    paths:Default::default(),
+                };
+                let mut scanned = scan_entry(&entry);
+                scanned.installed_at_ms = installation_date_ms(
+                    &installed.path, installed.installed_at_ms, installed.platform == "EA",
+                );
+                scanned.install_path = Some(installed.path.clone());
+                scanned.install_paths = vec![installed.path.clone()];
+                scanned.package_families = installed.package_family.iter().cloned().collect();
+                scanned.installed_platforms = vec![installed.platform.clone()];
+                scanned.product_type = installed.product_type.clone();
+                seen_ids.insert(entry.pcgw_id);
+                games.push(scanned);
+            }
+        }
+    }
 
     // 自定义游戏（负数 id）：直接按用户提供的路径扫描
     for custom in customs {
         let entry = crate::custom::to_game_entry(custom);
-        let mut scanned = scan_game(&entry, env, home, all_accounts);
+        let mut scanned = scan_entry(&entry);
         if scanned.installed_platforms.is_empty() {
             scanned.installed_platforms = vec!["自定义".into()];
         }
+        seen_ids.insert(entry.pcgw_id);
         games.push(scanned);
     }
 
+    for &id in known_ids {
+        if !seen_ids.insert(id) { continue; }
+        let Some(mut entry) = db.get_game(id)? else { continue; };
+        ensure_install_folder(&mut entry, index, &env.steam_apps);
+        games.push(scan_entry(&entry));
+    }
+
+    games.retain(|game| game.install_path.is_some() || !game.resolved_files.is_empty());
     games.sort_by_key(|a| a.entry.title.to_lowercase());
 
     Ok(ScanOutput {
         scanned_roots: env.install_paths.len(),
-        detected_folders: folder_map.len(),
+        detected_folders: index.by_folder.len(),
         games,
         deep: false,
     })
@@ -494,8 +774,7 @@ pub fn quick_scan(
 
 /// 深度扫描：全库逐条解析（含已卸载游戏的残留存档）。
 /// {{p|game}} 类模板因安装目录未命中自动跳过，只有真实存在的
-/// AppData/文档/Steam 云等路径会浮出。注册表键做存在性过滤。
-/// 5 万行多线程并行，耗时约 1-3 分钟。
+/// AppData/文档/Steam 云等文件路径会浮出，不探测注册表存档。
 pub fn deep_scan(
     db: &Database,
     env: &DetectedEnvironment,
@@ -503,29 +782,31 @@ pub fn deep_scan(
     all_accounts: bool,
     customs: &[CustomGame],
 ) -> Result<ScanOutput, String> {
+    let bound = crate::installed::bind_catalog(db,env)?;
+    let env = &bound;
+    let folders = ScanIndex::new(env);
+    let mut games = quick_scan_bound(db, env, home, all_accounts, customs, &[], &folders)?.games;
+    let already_scanned: HashSet<i64> = games.iter().map(|g| g.entry.pcgw_id).collect();
     let mut all: Vec<GameEntry> = db.list_all_games()?;
-    let folder_map = build_install_folder_map(&env.install_paths);
-    let folder_keys: Vec<&str> = folder_map.keys().map(String::as_str).collect();
+    all.retain(|entry| !already_scanned.contains(&entry.pcgw_id));
     for entry in all.iter_mut() {
-        ensure_install_folder(entry, &folder_keys, &env.steam_apps);
-    }
-    for custom in customs {
-        all.push(crate::custom::to_game_entry(custom));
+        ensure_install_folder(entry, &folders, &env.steam_apps);
     }
 
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(8);
-    let chunk_size = all.len().div_ceil(workers);
-    let results: Vec<ScannedGame> = std::thread::scope(|s| {
+    let chunk_size = all.len().div_ceil(workers).max(1);
+    let folders = &folders;
+    let results = std::thread::scope(|s| {
         let mut handles = Vec::new();
         for chunk in all.chunks(chunk_size) {
             handles.push(s.spawn(move || {
                 let mut out = Vec::new();
                 for entry in chunk {
-                    let scanned = scan_game(entry, env, home, all_accounts);
-                    if !scanned.resolved_files.is_empty() || !scanned.registry_candidates.is_empty()
+                    let scanned = scan_indexed_game(entry, env, home, all_accounts, folders);
+                    if scanned.install_path.is_some() || !scanned.resolved_files.is_empty()
                     {
                         out.push(scanned);
                     }
@@ -533,19 +814,15 @@ pub fn deep_scan(
                 out
             }));
         }
-        handles
-            .into_iter()
-            .flat_map(|h| {
-                h.join().unwrap_or_else(|_| {
-                    // 线程 panic 时保留其余分片结果，并在控制台留下痕迹（不能静默丢游戏）
-                    eprintln!("[gm-core] 深扫工作线程异常退出，该分片结果缺失");
-                    Vec::new()
-                })
-            })
-            .collect()
-    });
+        let chunks: Vec<_> = handles.into_iter().map(|handle| handle.join()).collect();
+        let mut results = Vec::new();
+        for chunk in chunks {
+            results.extend(chunk.map_err(|_| "深度扫描工作线程异常退出".to_string())?);
+        }
+        Ok::<_, String>(results)
+    })?;
 
-    let mut games: Vec<ScannedGame> = results;
+    games.extend(results);
     games.sort_by_key(|a| a.entry.title.to_lowercase());
 
     Ok(ScanOutput {
@@ -560,8 +837,112 @@ pub fn deep_scan(
 mod tests {
     use super::*;
     use crate::database::SaveLocations;
+    use crate::resolve::AccountIds;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn launcher_library_save_alone_is_not_an_installation() {
+        let dir = tempfile::tempdir().unwrap();
+        for platform in ["EA", "Xbox", "Epic", "GOG"] {
+            let root = dir.path().join(platform);
+            write_file(&root.join("RemovedGame/Save/slot.sav"), 50);
+            let roots = [InstallRoot { path: root.to_string_lossy().into_owned(), platform: platform.into() }];
+            assert!(find_installed_verified("RemovedGame", &roots, None, &HashMap::new()).0.is_none(),
+                "{platform} save files cannot establish installation");
+            assert!(find_install_path("RemovedGame", &roots).is_some(), "the save directory must still be locatable");
+            write_file(&root.join("RemovedGame/bin/Game.exe"), 100);
+            assert!(find_installed_verified("RemovedGame", &roots, None, &HashMap::new()).0.is_some());
+        }
+    }
+
+    #[test]
+    fn quick_scan_rechecks_previously_installed_games_after_launcher_records_disappear() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let db_path = home.join("catalog.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE games(pcgw_id INTEGER PRIMARY KEY,name_en TEXT,name_zh TEXT,name_zh_hant TEXT,install_dir TEXT,steam_appid INTEGER,gog_appid INTEGER,save_paths TEXT,stores TEXT);").unwrap();
+        let mut env = DetectedEnvironment { platform: Platform::Windows, ..Default::default() };
+        for (index, platform) in ["EA", "Xbox", "Epic", "GOG"].into_iter().enumerate() {
+            let id = (index + 1) as i64;
+            let name = format!("{platform} game");
+            let install = home.join(&name);
+            write_file(&install.join("Game.exe"), 100);
+            let save = home.join(format!("Saves/{id}/slot.sav"));
+            if id == 2 { write_file(&save, 40); }
+            let paths = serde_json::json!({"win": [save.to_string_lossy()]}).to_string();
+            conn.execute("INSERT INTO games(pcgw_id,name_en,save_paths,stores) VALUES(?1,?2,?3,'[]')", rusqlite::params![id, name, paths]).unwrap();
+            env.installed_games.push(crate::installed::InstalledGame {
+                title: name, path: install.to_string_lossy().into_owned(), platform: platform.into(),
+                catalog_ids: Some(vec![id]), ..Default::default()
+            });
+        }
+        drop(conn);
+        let db = Database::open_readonly(&db_path).unwrap();
+        let first = quick_scan(&db, &env, home, false, &[]).unwrap();
+        assert_eq!(first.games.iter().filter(|game| game.install_path.is_some()).count(), 4);
+        let previous_ids: Vec<_> = first.games.iter().map(|game| game.entry.pcgw_id).collect();
+        env.installed_games.clear();
+        let quick = quick_scan_with_history(&db, &env, home, false, &[], &previous_ids).unwrap();
+        let deep = deep_scan(&db, &env, home, false, &[]).unwrap();
+        for out in [quick, deep] {
+            assert_eq!(out.games.len(), 1);
+            let game = &out.games[0];
+            assert_eq!(game.entry.pcgw_id, 2);
+            assert!(game.install_path.is_none());
+            assert_eq!(game.backup_size, 40);
+        }
+    }
+
+    #[test]
+    fn file_scan_does_not_probe_registry_save_templates() {
+        let entry = GameEntry {
+            title: "Registry-only game".into(), pcgw_id: 9,
+            install_folder: None, steam_id: None, gog_id: None,
+            platforms: vec![], zh_cn: None, zh_hant: None,
+            paths: SaveLocations {
+                reg: vec![r"{{p|hkcu}}\Software".into()],
+                ..Default::default()
+            },
+        };
+        let env = DetectedEnvironment { platform: Platform::Windows, ..Default::default() };
+        let out = scan_game(&entry, &env, &std::env::temp_dir(), false);
+        assert!(out.registry_candidates.is_empty(), "file-only scanning must not return registry keys as saves");
+        assert!(out.resolved_files.is_empty());
+    }
+
+    #[test]
+    fn regular_scan_rechecks_local_saves_for_backup_history() {
+        let root = std::env::temp_dir().join(format!("gm-history-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("catalog.sqlite");
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE IF EXISTS games; CREATE TABLE games(pcgw_id INTEGER PRIMARY KEY,name_en TEXT,name_zh TEXT,name_zh_hant TEXT,install_dir TEXT,steam_appid INTEGER,gog_appid INTEGER,save_paths TEXT,stores TEXT);").unwrap();
+        for (id, name, saved) in [(1,"Lust Epidemic",true),(2,"The Genesis Order",true),(3,"Treasure of Nadia",true),(4,"Backup without local save",false),(5,"Unrelated leftover",true)] {
+            let save = if id == 1 { root.join("lib/Lust Epidemic/slot.sav") } else { root.join(format!("saves/{id}/slot.sav")) };
+            if saved { write_file(&save, 64); }
+            let paths = serde_json::json!({"win":[save.to_string_lossy()]}).to_string();
+            conn.execute("INSERT INTO games(pcgw_id,name_en,install_dir,steam_appid,save_paths,stores) VALUES(?1,?2,?2,?1,?3,'[]')",rusqlite::params![id,name,paths]).unwrap();
+        }
+        drop(conn);
+        let db = Database::open_readonly(&path).unwrap();
+        let env = DetectedEnvironment {platform:Platform::Windows,install_paths:vec![steam_root(&root.join("lib"))],..Default::default()};
+        let baseline = quick_scan(&db,&env,&root,false,&[]).unwrap();
+        assert_eq!(baseline.games.iter().map(|g|g.entry.pcgw_id).collect::<Vec<_>>(),vec![1],"a leftover library directory explains why only the first game was checked");
+        let out = quick_scan_with_history(&db,&env,&root,false,&[],&[1,2,3,4,1,999]).unwrap();
+        for id in [1,2,3] {
+            let game = out.games.iter().find(|g|g.entry.pcgw_id==id);
+            assert!(game.is_some(),"backup game {id} has local saves but is missing from the regular scan");
+            let game = game.unwrap();
+            assert!(game.install_path.is_none());
+            assert_eq!(game.resolved_files.len(),1);
+        }
+        assert_eq!(out.games.len(),3,"do not add missing saves, duplicates, unknown IDs, or unrelated leftovers");
+        assert!(!out.deep);
+        drop(db);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     fn write_file(path: &Path, size: usize) {
         if let Some(parent) = path.parent() {
@@ -637,13 +1018,11 @@ mod tests {
             .unwrap();
         let output = quick_scan(&db, &env, &home, false, &[]).unwrap();
         let with_files = output.games.iter().filter(|g| !g.resolved_files.is_empty()).count();
-        let with_reg = output.games.iter().filter(|g| !g.registry_candidates.is_empty()).count();
         println!(
-            "扫描: {} 个目录 / {} 个游戏命中 install_folder / {} 个有可用存档 / {} 个有注册表候选",
+            "扫描: {} 个目录 / {} 个游戏命中 install_folder / {} 个有可用文件存档或设置",
             output.detected_folders,
             output.games.len(),
-            with_files,
-            with_reg
+            with_files
         );
         for game in output.games.iter().filter(|g| !g.resolved_files.is_empty()) {
             println!(
@@ -660,18 +1039,11 @@ mod tests {
             }
         }
         // 命中安装但没解析出任何文件的：安装检测对、存档模板失败，诊断专用
-        for game in output.games.iter().filter(|g| g.resolved_files.is_empty() && g.registry_candidates.is_empty()) {
+        for game in output.games.iter().filter(|g| g.resolved_files.is_empty()) {
             println!(
                 "  ? {}（install: {:?}，模板全部未命中）",
                 game.entry.title,
                 game.install_path.as_deref().unwrap_or("?")
-            );
-        }
-        for game in output.games.iter().filter(|g| !g.registry_candidates.is_empty()).take(5) {
-            println!(
-                "  [reg] {} → {}",
-                game.entry.title,
-                game.registry_candidates.first().map(|r| r.resolved.clone()).unwrap_or_default()
             );
         }
     }
@@ -710,6 +1082,55 @@ mod tests {
     }
 
     #[test]
+    fn backup_copies_a_save_inside_the_config_folder_only_once() {
+        let root = std::env::temp_dir().join(format!("gm-overlap-{}", std::process::id()));
+        let config = root.join("Config");
+        let saves = config.join("Saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(config.join("options.ini"), b"options").unwrap();
+        fs::write(saves.join("slot-01.sav"), b"test save").unwrap();
+        let entry = GameEntry {
+            title: "Overlap test".into(),
+            pcgw_id: 1,
+            install_folder: None,
+            steam_id: None,
+            gog_id: None,
+            platforms: vec![],
+            zh_cn: None,
+            zh_hant: None,
+            paths: SaveLocations {
+                win: vec![config.to_string_lossy().into_owned(), saves.to_string_lossy().into_owned()],
+                win_kinds: vec!["config".into(), "saves".into()],
+                ..Default::default()
+            },
+        };
+        let env = DetectedEnvironment { platform: Platform::Windows, ..Default::default() };
+        let scanned = scan_game(&entry, &env, &root, false);
+        assert_eq!(scanned.backup_size, 16);
+        assert_eq!(scanned.resolved_files.len(), 1);
+        assert_eq!(scanned.resolved_files[0].content_kind, "config");
+        let backups = root.join("Backups");
+        let path = crate::backup::backup_game(&entry, &scanned.resolved_files, &backups, 5, false).unwrap();
+        let path = Path::new(&path);
+        let manifest: crate::backup::BackupManifest = serde_json::from_slice(
+            &fs::read(path.join(crate::backup::MANIFEST_FILE)).unwrap(),
+        ).unwrap();
+        assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.entries[0].content_type.as_deref(), Some("config"));
+        let payload = path.join(&manifest.entries[0].dir);
+        assert_eq!(fs::read(payload.join("Saves/slot-01.sav")).unwrap(), b"test save");
+        assert_eq!(fs::read(payload.join("options.ini")).unwrap(), b"options");
+        fs::remove_file(saves.join("slot-01.sav")).unwrap();
+        let game = crate::backup::list_backups(&backups, entry.pcgw_id).unwrap().unwrap();
+        let restored = crate::restore::restore_backup(
+            &backups, &game, &game.backups[0].date, &env, &root, false,
+        ).unwrap();
+        assert!(restored.errors.is_empty());
+        assert_eq!(fs::read(saves.join("slot-01.sav")).unwrap(), b"test save");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn glob_trailing_slash_template_matches_directory() {
         // 数据库真实案例：BF1 模板以 "\settings\" 结尾（目录+尾分隔符），必须能匹配
         let root = std::env::temp_dir().join(format!("gm-tslash-{}", std::process::id()));
@@ -740,6 +1161,7 @@ mod tests {
         // 游戏库根目录 lib/ 下的 CoolGame（install_folder 命中）
         write_file(&root.join("lib/CoolGame/saves/s1.sav"), 120);
         write_file(&root.join("lib/CoolGame/saves/s2.sav"), 30);
+        write_file(&root.join("lib/CoolGame/main.exe"), 800);
 
         let entry = GameEntry {
             title: "CoolGame".into(),
@@ -752,7 +1174,9 @@ mod tests {
             zh_hant: None,
             paths: SaveLocations {
                 // {{p|game}} = install_path（库根目录下的 CoolGame）
-                win: vec!["{{p|game}}\\saves\\*.sav".into()],
+                win: vec!["{{p|game}}\\saves\\*.sav".into(), "{{p|game}}".into(),
+                          root.join("lib/CoolGame").to_string_lossy().into_owned(),
+                          root.join("lib").to_string_lossy().into_owned(), "*.sav".into()],
                 reg: vec![],
                 mac: vec![],
                 linux: vec![],
@@ -764,8 +1188,10 @@ mod tests {
         };
         let env = DetectedEnvironment {
             platform: Platform::Windows,
+            installed_games: vec![],
             install_paths: vec![crate::detect::InstallRoot { path: root.join("lib").to_string_lossy().to_string(), platform: "Steam".into() }],
             steam_apps: HashMap::new(),
+            steam_last_played_ms: HashMap::new(),
             steam_path: None,
             ubisoft_path: None,
             accounts: AccountIds::default(),
@@ -890,7 +1316,9 @@ mod tests {
         let env = DetectedEnvironment {
             platform: Platform::Windows,
             install_paths: vec![steam_root(&root.join("lib"))],
+            installed_games: vec![],
             steam_apps: HashMap::new(),
+            steam_last_played_ms: HashMap::new(),
             steam_path: None,
             ubisoft_path: None,
             accounts: AccountIds::default(),

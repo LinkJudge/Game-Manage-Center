@@ -12,14 +12,13 @@ import {
   Loader2,
   RotateCcw,
   ScanSearch,
-  Search,
   Telescope,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/searchField";
 import {
   Table,
   TableBody,
@@ -45,7 +44,8 @@ import { GameCover, refreshAllCovers } from "@/components/gameCover";
 import { BackupHistoryDialog } from "@/backupHistoryDialog";
 import { CoverPickerDialog } from "@/components/coverPickerDialog";
 import { useScanStore } from "@/store";
-import type { ConflictInfo, BatchResult, CoverFillSummary, CoverLookup, GameBackups, ScanOutput, ScannedGame } from "@/types";
+import { compareGameActivity, gameActivity } from "@/lib/gameActivity";
+import type { ConflictInfo, BatchResult, CoverFillSummary, CoverLookup, GameBackups, ScannedGame } from "@/types";
 import { CustomGamesDialog } from "@/customGamesDialog";
 import { gameNamePair, useI18n, localeTag, errText } from "@/i18n";
 
@@ -69,6 +69,16 @@ const PLATFORM_COLORS: Record<string, string> = {
   Rockstar: "#fcaf17",
   自定义: "#9b8cf0",
 };
+
+const PLATFORM_ORDER = ["Steam", "Epic", "GOG", "Ubisoft", "EA", "Xbox"];
+
+function comparePlatforms(a: string, b: string) {
+  const rank = (platform: string) => {
+    const index = PLATFORM_ORDER.indexOf(platform);
+    return index < 0 ? PLATFORM_ORDER.length : index;
+  };
+  return rank(a) - rank(b) || a.localeCompare(b);
+}
 
 /** 安装平台徽章：该平台代表色的浅底 + 彩字 */
 function PlatformBadges({ platforms }: { platforms: string[] }) {
@@ -132,7 +142,7 @@ function formatBackupStamp(value: string | null): string {
 
 // ---------------------------------------------------------------- 备份标签页
 
-export function BackupTab() {
+export function BackupTab({ active = true }: { active?: boolean }) {
   const { t, lang } = useI18n();
   const queryClient = useQueryClient();
   const backupCounts = useQuery({
@@ -149,10 +159,13 @@ export function BackupTab() {
     (allBackups.data ?? []).map((game) => [game.pcgwId, game] as const),
   );
   const {
-    scanOutput, deepOutput, clearDeepResult, dismissedLeftoverIds, dismissLeftovers,
-    scannedAt, scanning, runScan, setDeepResult,
+    scanOutput, dismissedLeftoverIds, dismissLeftovers,
+    scannedAt, scanMode, runScan, runDeepScan, lastGameStarts,
   } = useScanStore();
+  const scanning = scanMode !== null;
   const [filter, setFilter] = useState("");
+  const [platformFilter, setPlatformFilter] = useState<string | null>(null);
+  useEffect(() => { if (!active) setFilter(""); }, [active]);
   const [customOpen, setCustomOpen] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [rowMenu, setRowMenu] = useState<{ x: number; y: number; row: SaveRow } | null>(null);
@@ -180,12 +193,11 @@ export function BackupTab() {
     }
   }, [manageGameId, allBackups.data]);
 
-  // 深度扫描：全库解析（含已卸载游戏的残留存档），耗时约 1-3 分钟
   const deepScan = useMutation({
-    mutationFn: () => invoke<ScanOutput>("scan_deep_games", { allAccounts: false }),
+    mutationFn: runDeepScan,
     onSuccess: (out) => {
-      setDeepResult(out);
-      const leftovers = out.games.filter((g) => !g.installPath).length;
+      if (!out) return;
+      const leftovers = out.games.filter((g) => !g.installPath && g.resolvedFiles.length > 0).length;
       toast.success(t("saves.toast.deepDone", { count: out.games.length }), {
         description: t("saves.toast.deepDoneDesc", { count: leftovers }),
       });
@@ -305,38 +317,23 @@ export function BackupTab() {
     });
   };
 
-  // 合并常规扫描与深度扫描的残留：常规结果为基础，深度独有（未安装）的追加在后，
-  // 两者独立保存——常规扫描不会冲掉残留，直到用户主动清除或重新深度扫描
-  // （store 写入时 scanOutput.deep 恒为 false、deepOutput.deep 恒为 true）
-  // 行序：已安装在前、未安装残留统一排在最后（快扫自己也可能有残留——已卸载但存档还在）
-  const quickGames = scanOutput?.games ?? [];
-  const deepGames = deepOutput?.games ?? [];
-  const quickGameIds = new Set(quickGames.map((g) => g.entry.pcgwId));
-  const quickInstalled = quickGames.filter((g) => g.installPath);
-  // 常规扫描可能仍看得到 Steam 卸载后遗留的安装文件夹；清理后要持久隐藏，
-  // 否则下一次普通扫描又把它带回来。
+  const hasFileOrInstall = (g: ScannedGame) => Boolean(g.installPath) || g.resolvedFiles.length > 0;
+  const currentGames = (scanOutput?.games ?? []).filter(hasFileOrInstall);
   const dismissedIds = new Set(dismissedLeftoverIds ?? []);
-  const quickLeftover = quickGames.filter(
-    (g) => !g.installPath && !dismissedIds.has(g.entry.pcgwId),
-  );
-  const deepLeftover = deepGames.filter(
-    (g) =>
-      !g.installPath &&
-      !quickGameIds.has(g.entry.pcgwId) &&
-      !dismissedIds.has(g.entry.pcgwId),
-  );
-  const merged = [...quickInstalled, ...quickLeftover, ...deepLeftover];
-  // 底部统计的"未安装残留"= 当前仍展示的快扫残留 + 深扫残留
-  const leftoverCount = quickLeftover.length + deepLeftover.length;
-  const leftoverDismissIds = Array.from(
-    new Set([
-      ...quickGames.filter((g) => !g.installPath).map((g) => g.entry.pcgwId),
-      ...deepGames.filter((g) => !g.installPath).map((g) => g.entry.pcgwId),
-    ]),
-  );
-
-  const games = merged.filter((g: ScannedGame) => {
-    if (g.resolvedFiles.length === 0 && g.registryCandidates.length === 0) return false;
+  const availableGames = currentGames.filter((g: ScannedGame) => {
+    const gameType = ["game", "demo", "mod"].includes(g.productType ?? "");
+    if (g.productType && !gameType && !(g.productType === "advertising" && g.catalogMatched !== false)) return false;
+    if (g.catalogMatched === false && !gameType) return false;
+    return Boolean(g.installPath) || !dismissedIds.has(g.entry.pcgwId);
+  });
+  const leftoverDismissIds = availableGames.filter((g) => !g.installPath).map((g) => g.entry.pcgwId);
+  const leftoverCount = leftoverDismissIds.length;
+  const platforms = [...new Set(
+    availableGames.flatMap((game) => game.installPath ? game.installedPlatforms : []),
+  )].sort(comparePlatforms);
+  const activePlatform = platformFilter && platforms.includes(platformFilter) ? platformFilter : null;
+  const games = availableGames.filter((g) => {
+    if (activePlatform && (!g.installPath || !g.installedPlatforms.includes(activePlatform))) return false;
     if (!filter.trim()) return true;
     const q = filter.trim().toLowerCase();
     return (
@@ -362,8 +359,8 @@ export function BackupTab() {
     };
   });
 
-  const scannedIds = new Set(merged.map((g) => g.entry.pcgwId));
-  const backupOnlyRows: SaveRow[] = (allBackups.data ?? [])
+  const scannedIds = new Set(availableGames.map((g) => g.entry.pcgwId));
+  const backupOnlyRows: SaveRow[] = (activePlatform ? [] : allBackups.data ?? [])
     .filter((game) => !scannedIds.has(game.pcgwId))
     .filter((game) => {
       if (!filter.trim()) return true;
@@ -388,16 +385,34 @@ export function BackupTab() {
 
   const rows: SaveRow[] = [...scannedRows, ...backupOnlyRows];
 
-  type SaveGroup = "installed" | "leftover" | "backupOnly";
+  type SaveGroup = "installed" | "unmatched" | "leftover" | "backupOnly";
   const groupOf = (row: SaveRow): SaveGroup =>
-    row.scanned ? (row.scanned.installPath ? "installed" : "leftover") : "backupOnly";
+    row.scanned ? (row.scanned.installPath ? (row.scanned.catalogMatched === false ? "unmatched" : "installed") : "leftover") : "backupOnly";
   const groupMeta: Record<SaveGroup, { label: string; dot: string }> = {
     installed: { label: t("saves.group.installed"), dot: "is-installed" },
+    unmatched: { label: t("saves.group.unmatched"), dot: "is-available" },
     leftover: { label: t("saves.group.leftover"), dot: "is-leftover" },
     backupOnly: { label: t("saves.group.backupOnly"), dot: "is-available" },
   };
-  const groupCounts: Record<SaveGroup, number> = { installed: 0, leftover: 0, backupOnly: 0 };
+  const groupCounts: Record<SaveGroup, number> = { installed: 0, unmatched: 0, leftover: 0, backupOnly: 0 };
   for (const row of rows) groupCounts[groupOf(row)]++;
+  const groupOrder: Record<SaveGroup, number> = { installed: 0, unmatched: 1, leftover: 2, backupOnly: 3 };
+  rows.sort((a, b) => {
+    const group = groupOf(a);
+    const groupDifference = groupOrder[group] - groupOrder[groupOf(b)];
+    if (groupDifference) return groupDifference;
+
+    if (group === "leftover") {
+      return (b.scanned?.latestModifiedMs ?? -1) - (a.scanned?.latestModifiedMs ?? -1);
+    }
+    if (group === "backupOnly") {
+      // Backup IDs begin with a sortable local timestamp and can end in a collision suffix.
+      const aTime = a.backup?.backups[0]?.date.split("_", 2).join("_") ?? "";
+      const bTime = b.backup?.backups[0]?.date.split("_", 2).join("_") ?? "";
+      return bTime.localeCompare(aTime);
+    }
+    return compareGameActivity(gameActivity(a.scanned, lastGameStarts[a.id]), gameActivity(b.scanned, lastGameStarts[b.id]));
+  });
 
   const allSelected = rows.length > 0 && rows.every((row) => selected.has(row.id));
 
@@ -493,16 +508,38 @@ export function BackupTab() {
     // pb-20：给右下角悬浮扫描按钮留出滚动余量，最后一行可完整滚出遮挡区
     <div className="space-y-4 pb-20">
       {/* 搜索工具行：筛选 + 清理未安装游戏 + 自定义 */}
-      <div className="flex items-center gap-2">
-        <div className="relative max-w-md flex-1">
-          <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-          <Input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder={t("saves.filter.placeholder")}
-            className="pl-8"
-          />
-        </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchField value={filter} onValueChange={setFilter} placeholder={t("saves.filter.placeholder")} />
+        {platforms.length > 0 && (
+          <div
+            role="group"
+            aria-label={t("saves.filter.platform")}
+            className="flex flex-wrap items-center gap-0.5 rounded-[0.7rem] border p-0.5"
+          >
+            {[null, ...platforms].map((platform) => {
+              const active = activePlatform === platform;
+              const label = platform === "本地" ? t("saves.filter.local")
+                : platform === "自定义" ? t("saves.filter.custom")
+                : platform ?? t("saves.filter.platformAll");
+              return (
+                <button
+                  key={platform ?? "all"}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setPlatformFilter(active ? null : platform);
+                    setSelected(new Set());
+                  }}
+                  className={`rounded-[0.55rem] px-2 py-1 text-xs transition-colors ${
+                    active ? "bg-foreground/10 font-medium text-foreground" : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <ActionTooltip
           content={
             leftoverCount > 0
@@ -516,7 +553,6 @@ export function BackupTab() {
             variant="outline"
             onClick={() => {
               dismissLeftovers(leftoverDismissIds);
-              clearDeepResult();
               toast.success(t("saves.toast.leftoverCleared"), {
                 description: t("saves.toast.leftoverClearedDesc", { count: leftoverCount }),
               });
@@ -557,19 +593,19 @@ export function BackupTab() {
         </ActionTooltip>
       </div>
 
-      {merged.length === 0 && !scanning && backupOnlyTotal === 0 && (
+      {availableGames.length === 0 && !scanning && backupOnlyTotal === 0 && (
         <Card className="flex h-40 flex-col items-center justify-center gap-3 text-muted-foreground">
           <ScanSearch className="size-8" />
           <p>{t("saves.empty.hint")}</p>
         </Card>
       )}
-      {scanning && merged.length === 0 && backupOnlyTotal === 0 && (
+      {scanning && availableGames.length === 0 && backupOnlyTotal === 0 && (
         <Card className="flex h-40 items-center justify-center gap-3 text-muted-foreground">
           <Loader2 className="size-5 animate-spin" /> {t("saves.empty.scanning")}
         </Card>
       )}
 
-      {(merged.length > 0 || backupOnlyTotal > 0) && (
+      {(availableGames.length > 0 || backupOnlyTotal > 0) && (
         <Card className="overflow-hidden">
           <Table>
             <TableHeader>
@@ -607,9 +643,9 @@ export function BackupTab() {
                   row.scanned
                     ? row.scanned.resolvedFiles.length > 0
                       ? t("saves.row.saveCount", { count: row.scanned.resolvedFiles.length })
-                      : row.scanned.registryCandidates.length > 0
-                        ? t("saves.row.registry")
-                        : t("saves.row.local")
+                      : (row.scanned.entry.paths.win.length + row.scanned.entry.paths.reg.length + row.scanned.entry.paths.mac.length + row.scanned.entry.paths.linux.length > 0
+                          ? t("saves.row.noLocalData")
+                          : t("saves.row.noPathRules"))
                     : t("saves.row.backupOnly"),
                 ]
                   .filter(Boolean)
@@ -793,7 +829,7 @@ export function BackupTab() {
           )}
           {scannedAt && <span>·</span>}
           <span>
-            {t("saves.footer.games", { count: rows.length })}
+            {t(groupCounts.unmatched > 0 ? "saves.footer.items" : "saves.footer.games", { count: rows.length })}
             {leftoverCount > 0 && t("saves.footer.leftover", { count: leftoverCount })}
             {backupOnlyRows.length > 0 && t("saves.footer.backupOnly", { count: backupOnlyRows.length })}
           </span>
@@ -921,33 +957,33 @@ export function BackupTab() {
           disabled={scanning || deepScan.isPending}
         >
         <button
-          onClick={() => deepScan.mutate()}
+          onClick={() => { setFilter(""); deepScan.mutate(); }}
           disabled={scanning || deepScan.isPending}
           className="flex h-11 items-center gap-2 rounded-full border bg-background px-4 text-sm font-medium shadow-xl shadow-black/25 transition-transform hover:scale-105 active:scale-95 disabled:opacity-70"
         >
-          {deepScan.isPending ? (
+          {scanMode === "deep" ? (
             <Loader2 className="size-4 animate-spin" />
           ) : (
             <Telescope className="size-4" />
           )}
-          {deepScan.isPending ? t("saves.scan.scanning") : t("saves.scan.deep")}
+          {scanMode === "deep" ? t("saves.scan.scanning") : t("saves.scan.deep")}
         </button>
         </ActionTooltip>
         <ActionTooltip
-          content={scanning ? t("saves.scan.scanning") : t("saves.scan.localTip")}
+          content={t("saves.scan.localTip")}
           disabled={scanning}
         >
         <button
-          onClick={() => runScan()}
+          onClick={() => { setFilter(""); void runScan(); }}
           disabled={scanning}
           className="flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-primary-foreground shadow-xl shadow-black/25 transition-transform hover:scale-105 active:scale-95 disabled:opacity-70"
         >
-          {scanning ? (
+          {scanMode === "quick" ? (
             <Loader2 className="size-4 animate-spin" />
           ) : (
             <ScanSearch className="size-5" />
           )}
-          {scanning ? t("saves.scan.scanning") : t("saves.scan.local")}
+          {scanMode === "quick" ? t("saves.scan.scanning") : t("saves.scan.local")}
         </button>
         </ActionTooltip>
       </div>

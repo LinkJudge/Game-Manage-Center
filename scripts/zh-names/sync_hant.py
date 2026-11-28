@@ -21,13 +21,12 @@ import sys
 import time
 from pathlib import Path
 
-from zhconv import convert
-
-DB = Path(__file__).resolve().parents[2] / "src-tauri" / "resources" / "database.db"
+DB = Path(__file__).resolve().parents[2] / "scripts" / "pcgw" / "database" / "gmc-dev-full.db"
 
 
 def is_real_hant(text: str) -> bool:
     """能转成不同的繁体 = 原文含简体，不算真繁体。"""
+    from zhconv import convert
     return bool(text.strip()) and convert(text, "zh-tw") == text
 
 
@@ -39,6 +38,15 @@ def main() -> int:
     started = time.time()
     conn = sqlite3.connect(f"file:{DB.as_posix()}?mode=rw", uri=True, timeout=30)
     conn.execute("PRAGMA busy_timeout=30000")
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='preferred_web_titles'").fetchone():
+        with conn:
+            rows = conn.execute("""SELECT p.title,g.pcgw_id FROM games g JOIN preferred_web_titles p USING(pcgw_id)
+                WHERE p.locale='tchinese' AND g.name_zh_hant IS NOT p.title""").fetchall()
+            if args.apply:
+                conn.executemany('UPDATE games SET name_zh_hant=? WHERE pcgw_id=?', rows)
+        conn.close()
+        print(f'按已核实网页同步繁中名称，差异 {len(rows)} 项。')
+        return 0
 
     raw = {
         str(appid): (name or "").strip()

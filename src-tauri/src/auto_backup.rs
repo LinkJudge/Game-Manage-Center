@@ -118,11 +118,12 @@ pub fn run_once(
     max_backups: u32,
     compress: bool,
 ) -> Result<(), String> {
+    if !crate::required_update::background_allowed() { return Err("UPDATE_REQUIRED".into()); }
     let db = gm_core::database::Database::open_readonly(db_path)?;
     let entry = db
         .get_game(pcgw_id)?
         .ok_or_else(|| format!("数据库里没有 pcgw_id = {pcgw_id} 的游戏"))?;
-    let env = gm_core::detect::detect();
+    let env = gm_core::installed::bind_catalog(&db, &gm_core::detect::detect())?;
     let home = home_dir();
     let scanned = gm_core::scanner::scan_game(&entry, &env, &home, false);
     if scanned.resolved_files.is_empty() {

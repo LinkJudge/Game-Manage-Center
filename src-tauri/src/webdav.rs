@@ -66,10 +66,19 @@ fn auth(req: reqwest::blocking::RequestBuilder, cfg: &Config) -> reqwest::blocki
 
 /// 把 href 转成相对根目录的路径（解码百分号、去根前缀、去首尾斜杠）
 fn to_rel_path(href: &str, base: &str) -> String {
-    let decoded = percent_decode(href);
-    let base_path = percent_decode(base);
-    let trimmed = decoded.strip_prefix(base_path.as_str()).unwrap_or(&decoded);
-    trimmed.trim_matches('/').to_string()
+    let href_url = reqwest::Url::parse(href).ok();
+    let base_url = reqwest::Url::parse(base).ok();
+    let decoded = percent_decode(href_url.as_ref().map_or(href, reqwest::Url::path));
+    let base_path = percent_decode(base_url.as_ref().map_or(base, reqwest::Url::path));
+    let path = decoded.trim_matches('/');
+    let base_path = base_path.trim_matches('/');
+    if path == base_path {
+        return String::new();
+    }
+    path.strip_prefix(base_path)
+        .and_then(|suffix| suffix.strip_prefix('/'))
+        .unwrap_or(path)
+        .to_string()
 }
 
 fn percent_decode(s: &str) -> String {
@@ -77,9 +86,8 @@ fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hex = &s[i + 1..i + 3];
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
+        if bytes[i] == b'%' {
+            if let Some(v) = s.get(i + 1..i + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -94,7 +102,7 @@ fn percent_decode(s: &str) -> String {
 /// 逐个 `<xxx:tag>content</xxx:tag>` 取出内容。
 /// 先按带 `d:` 前缀找，找不到再按裸标签找（兼容不同服务器的命名空间写法）。
 fn tags(xml: &str, tag: &str) -> Vec<String> {
-    let lower = xml.to_lowercase();
+    let lower = xml.to_ascii_lowercase();
     for (open_pat, end_pat) in [
         (format!("<d:{tag}"), format!("</d:{tag}>")),
         (format!("<{tag}"), format!("</{tag}>")),
@@ -126,12 +134,15 @@ fn parse_entries(xml: &str, base: &str) -> Vec<RemoteEntry> {
         let Some(href) = tags(&block, "href").into_iter().next() else {
             continue;
         };
-        let path = to_rel_path(&href, base);
+        let path = to_rel_path(&href.replace("&amp;", "&"), base);
         // 根目录自身（path 为空）跳过
         if path.is_empty() {
             continue;
         }
-        let is_dir = !tags(&block, "collection").is_empty() || href.ends_with('/');
+        let is_dir = href.ends_with('/') || tags(&block, "resourcetype").iter().any(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("<d:collection") || value.contains("<collection")
+        });
         let size = tags(&block, "getcontentlength")
             .first()
             .and_then(|s| s.trim().parse::<u64>().ok())
@@ -199,17 +210,20 @@ pub fn ensure_dir(cfg: &Config, segments: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn remote_file_url(cfg: &Config, remote_path: &str) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(&cfg.url).map_err(|e| e.to_string())?;
+    url.path_segments_mut().map_err(|()| "WebDAV 地址无效".to_string())?
+        .pop_if_empty().extend(remote_path.trim_start_matches('/').split('/'));
+    Ok(url)
+}
+
 /// 上传（覆盖同名文件）
 pub fn upload(cfg: &Config, remote_path: &str, bytes: Vec<u8>) -> Result<u64, String> {
     let c = client()?;
-    let url = format!(
-        "{}/{}",
-        cfg.url.trim_end_matches('/'),
-        remote_path.trim_start_matches('/')
-    );
+    let url = remote_file_url(cfg, remote_path)?;
     let len = bytes.len() as u64;
     eprintln!("[webdav] PUT {url} ({} bytes)", len);
-    let req = c.put(&url).body(bytes);
+    let req = c.put(url).body(bytes);
     let resp = auth(req, cfg).send().map_err(|e| format!("上传失败：{e}"))?;
     eprintln!("[webdav] -> HTTP {}", resp.status().as_u16());
     if !resp.status().is_success() {
@@ -219,7 +233,7 @@ pub fn upload(cfg: &Config, remote_path: &str, bytes: Vec<u8>) -> Result<u64, St
 }
 
 /// 列举目录（Depth: 1）
-pub fn list(cfg: &Config, remote_dir: &str) -> Result<Vec<RemoteEntry>, String> {
+pub fn list(cfg: &Config, remote_dir: &str) -> Result<Option<Vec<RemoteEntry>>, String> {
     let c = client()?;
     let base = format!(
         "{}/{}",
@@ -233,22 +247,24 @@ pub fn list(cfg: &Config, remote_dir: &str) -> Result<Vec<RemoteEntry>, String> 
         .header("Content-Type", "application/xml; charset=utf-8")
         .body(PROPFIND_BODY.to_string());
     let resp = auth(req, cfg).send().map_err(|e| format!("列举失败：{e}"))?;
-    if !resp.status().is_success() && resp.status().as_u16() != 207 {
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
         return Err(format!("列举失败：HTTP {}", resp.status().as_u16()));
     }
-    let body = resp.text().unwrap_or_default();
-    Ok(parse_entries(&body, &url))
+    let body = resp.text().map_err(|e| format!("读取目录失败：{e}"))?;
+    if tags(&body, "response").is_empty() {
+        return Err("WebDAV 返回的目录清单无法识别".into());
+    }
+    Ok(Some(parse_entries(&body, &url)))
 }
 
 /// 下载
 pub fn download(cfg: &Config, remote_path: &str) -> Result<Vec<u8>, String> {
     let c = client()?;
-    let url = format!(
-        "{}/{}",
-        cfg.url.trim_end_matches('/'),
-        remote_path.trim_start_matches('/')
-    );
-    let req = c.get(&url);
+    let url = remote_file_url(cfg, remote_path)?;
+    let req = c.get(url);
     let resp = auth(req, cfg).send().map_err(|e| format!("下载失败：{e}"))?;
     if !resp.status().is_success() {
         return Err(format!("下载失败：HTTP {}", resp.status().as_u16()));
@@ -271,6 +287,11 @@ mod tests {
     fn rel_path_strips_base_and_slashes() {
         assert_eq!(to_rel_path("/dav/GameManageCenter/", "/dav/"), "GameManageCenter");
         assert_eq!(to_rel_path("/dav/GameManageCenter/a.zip", "/dav/"), "GameManageCenter/a.zip");
+        let request_url = "http://127.0.0.1:8080/dav/GameManageCenter/";
+        assert_eq!(to_rel_path("/dav/GameManageCenter/a.zip", request_url), "a.zip");
+        assert_eq!(to_rel_path(request_url, request_url), "");
+        assert_eq!(to_rel_path("/dav/GameManageCenter", request_url), "");
+        assert_eq!(to_rel_path("http://127.0.0.1:8080/dav/GameManageCenter/a.zip", request_url), "a.zip");
     }
 
     #[test]

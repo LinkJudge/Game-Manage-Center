@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "game-manage-center"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1292,6 +1292,7 @@ dependencies = [
  "image",
  "notify",
  "reqwest 0.12.28",
+ "semver",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1302,9 +1303,12 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tempfile",
+ "tokio",
  "urlencoding",
  "uuid",
  "windows-icons",
+ "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]
 
@@ -1538,14 +1542,17 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "gm-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "glob",
  "pinyin",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "windows-sys 0.59.0",
  "winreg 0.55.0",
  "zip",

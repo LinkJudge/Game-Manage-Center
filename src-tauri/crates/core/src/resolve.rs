@@ -370,6 +370,22 @@ fn build_pattern(
 }
 
 fn glob_hits(pattern: &str) -> Vec<String> {
+    #[cfg(windows)]
+    if let Some(rest) = pattern.get(3..) {
+        if pattern.as_bytes()[0].is_ascii_alphabetic()
+            && pattern.as_bytes().get(1..3) == Some(b":\\")
+            && !rest.contains(['*', '?', '[', ']', '/'])
+            && rest.split('\\').all(|part| !matches!(part, "" | "." | ".."))
+        {
+            // An ordinary absolute path has one possible match. The glob
+            // iterator would check every prefix before checking the same path.
+            return if Path::new(pattern).exists() {
+                vec![pattern.to_string()]
+            } else {
+                Vec::new()
+            };
+        }
+    }
     let options = glob::MatchOptions {
         case_sensitive: false,
         require_literal_separator: true, // `*` 只匹配单目录段
@@ -487,6 +503,23 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn resolves_literal_and_wildcard_paths_to_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("存档");
+        std::fs::create_dir(&saves).unwrap();
+        let file = saves.join("Slot1.SAV");
+        std::fs::write(&file, b"save").unwrap();
+        let root = dir.path().to_string_lossy().replace('/', "\\");
+        let exact = format!(r"{root}\存档\Slot1.SAV");
+        assert_eq!(glob_hits(&exact), vec![exact]);
+        assert_eq!(glob_hits(&format!(r"{root}\存档\slot[1].sav")),
+            vec![file.to_string_lossy().replace('/', "\\")]);
+        assert_eq!(glob_hits(&format!(r"{root}\存档")), vec![saves.to_string_lossy().replace('/', "\\")]);
+        assert!(glob_hits(&format!(r"{root}\存档\missing.sav")).is_empty());
+    }
+
     #[test]
     fn registry_template_joins_segments_and_display() {
         let ctx = base_ctx();
@@ -495,6 +528,32 @@ mod tests {
         assert_eq!(out[0].resolved, r"HKEY_CURRENT_USER\Software\DemoGame");
         assert_eq!(out[0].final_template, r"{{p|hkcu}}\Software\DemoGame");
         assert_eq!(out[0].kind, ResolvedKind::Registry);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn catalog_rules_match_only_the_verified_save_slots_and_game_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ResolveContext {
+            game_dir: Some(dir.path().to_string_lossy().into_owned()),
+            ..base_ctx()
+        };
+        for name in ["OPTIE.A2R", "BEDIEN.A2R", "SLOT.A2R", "SCORE.A2R",
+                     "agssave.001", "agssave.100", "agssave.1", "agssave.bak", "other.dat"] {
+            std::fs::write(dir.path().join(name), b"test").unwrap();
+        }
+        for file in ["OPTIE.A2R", "BEDIEN.A2R", "SLOT.A2R", "SCORE.A2R"] {
+            let rule = format!(r"{{{{p|game}}}}\{file}");
+            let hits = resolve_template(&rule, &ctx);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(Path::new(&hits[0].resolved), dir.path().join(file));
+        }
+        let slots = resolve_template(r"{{p|game}}\agssave.[0-9][0-9][0-9]", &ctx);
+        let mut files: Vec<_> = slots.iter()
+            .map(|hit| Path::new(&hit.resolved).file_name().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files, ["agssave.001", "agssave.100"]);
     }
 
     #[test]
