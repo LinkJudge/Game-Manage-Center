@@ -4,12 +4,12 @@
 
 # Game Manage Center
 
-**Game Manage Center** · Game saves, trainers and MODs in one window
+**Game Manage Center** · Game saves and trainers in one window
 
 [简体中文](README.md) | [繁體中文](README.zh-Hant.md) | English
 
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.0-2ea44f.svg)](https://github.com/LinkJudge/Game-Manage-Center/releases)
+[![Version](https://img.shields.io/badge/version-0.6.0-2ea44f.svg)](https://github.com/LinkJudge/Game-Manage-Center/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6.svg)](#)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev)
@@ -19,13 +19,9 @@
 
 ---
 
-Game saves live in the registry, `AppData`, `Documents` and each game's install folder — and too often
-get deleted along with the game. This tool puts "find saves → back up → restore" and
-"find trainer → download → launch" into a single window.
+Game saves live in `AppData`, `Documents` and game install folders. Game Manage Center puts “find saves → back up → restore” and “find trainers → download → launch” in one window.
 
-A self-collected catalog of **52,202 games**, with **15,266 entries** containing save/config path templates, a three-source trainer catalog
-(**FLiNG + archive + XiaoXing**, 1,284 entries), and game names in **Simplified Chinese / Traditional
-Chinese / English**. The v0.5.0 installer is about **10.2 MiB**.
+The built-in catalog has **52,182 games**, including **14,234** with Windows save or settings paths. The trainer catalog has **1,284 entries**. The app displays game names in Simplified Chinese, Traditional Chinese or English. The v0.6.0 installer is about **12.5 MiB**.
 
 ## Features
 
@@ -33,70 +29,70 @@ Chinese / English**. The v0.5.0 installer is about **10.2 MiB**.
 
 | Capability | Details |
 |---|---|
-| **Library scan** | Detects library roots and installed games for Steam / Epic / GOG / EA / Rockstar / Ubisoft / Battle.net; precise Steam AppID matching, multi-account paths and wildcard templates |
-| **Backup** | One-click backup for single or multiple games; optional zip compression; semantic sub-folders for saves / settings / registry |
-| **Auto backup** | Backs up when save files change (10 s debounce) or when a game exits |
-| **Restore** | Smart conflict detection — prompts when local files are newer than the backup; restores registry entries too |
-| **Cloud backup** | WebDAV cloud saves: packaged upload, cloud listing, download & restore; standard protocol, no vendor lock-in |
+| **Library scan** | Find installed games from Steam / Epic / GOG / Ubisoft Connect / EA app / Xbox. Filter by platform. Installed games appear even when the scan finds no saves. |
+| **Backup** | Back up save and settings files for one or more games, with optional ZIP compression. |
+| **Auto backup** | Back up when save files change or when a game exits. |
+| **Restore** | Confirm before replacing newer local files. You can still restore registry entries from older backups. |
+| **Cloud backup** | Upload, list and download save and trainer backups in separate WebDAV folders. |
 | **Backup manager** | Rotation limits, pinning, deletion, backup location migration |
-| **Deep scan** | Full-library parsing to recover orphaned saves from uninstalled games |
-| **Custom games** | Manually add any path or registry entry |
+| **Deep scan** | Find save and settings files left behind by uninstalled games. |
+| **Custom games** | Add games and select files or folders to back up. |
 | **System tray** | Stays resident when closed; restore or exit from the tray menu |
 
 ### <img src="public/icons/trainer.svg" width="28" height="28" align="texttop" alt=""> Trainer Management
 
 | Capability | Details |
 |---|---|
-| **Catalog search** | Search in English / Simplified Chinese; substring / abbreviation / pinyin bridging / fuzzy correction, ranked by relevance |
-| **Linked matching** | Lists available trainers for every scanned, installed game |
-| **Download & install** | Download progress, length/extraction checks and cancellation; cancellation may be delayed during network reads or extraction; installs grouped by game and package |
+| **Catalog search** | Search in Simplified Chinese, Traditional Chinese or English using keywords, abbreviations or pinyin. |
+| **Linked matching** | Match catalog trainers to installed games. |
+| **Download & install** | Track download progress and verify download length and archive contents. Cancel while waiting for the network. Manage installs by game and package. |
 | **Installed manager** | Launch (automatic UAC elevation), open folder, delete, in-place update (new package first, then old removed) |
-| **Multiple sources** | FLiNG main site 765 + archive 464 + XiaoXing 55 — **1,284 entries**; multiple sources collapse into one row |
+| **Multiple sources** | 765 entries from FLiNG, 464 from its archive and 55 from XiaoXing. The catalog groups sources by game. |
 | **Naming rules** | Shows the source's original name, falling back to the catalog's translated name when needed |
 | **Leftover detection** | Trainers whose games are gone are grouped separately for one-click cleanup |
 | **Defender assistant** | One click to whitelist the trainer folder |
 
 ### <img src="public/icons/mod.svg" width="28" height="28" align="texttop" alt=""> MOD Management
 
-The entry point shipped in v0.5.0; features are planned (install, version management and conflict
-resolution).
+The MOD page is available. Installation, version management and conflict resolution are planned.
 
 ### <img src="public/icons/settings.svg" width="28" height="28" align="texttop" alt=""> Settings & Updates
 
 | Capability | Details |
 |---|---|
-| **App updates** | Every launch / 7 days / 30 days / never |
+| **App updates** | Set update notices to every launch, 7 days, 30 days or never. [Update policy](docs/update-policy.md) |
 | **Database update** | In-app download of the latest database asset (`gm-database.db`) from Releases, verified then atomically replaced |
 | **Catalog update** | Online trainer-catalog update, replaced only after full verification |
-| **Three languages** | Simplified Chinese / Traditional Chinese / English, applied instantly; game-name fallback: Simplified → Traditional → English in Simplified mode; Traditional → English in Traditional mode; English in English mode |
-| **Visuals** | Glass title bar, colored feature icons plus outline icons that adapt to the light/dark theme |
+| **Three languages** | Choose Simplified Chinese, Traditional Chinese or English. Simplified mode falls back to Traditional Chinese, then English. Traditional mode falls back to English. |
+| **Visuals** | Light and dark themes with color and outline icons. |
 
 ### <img src="public/icons/extensions.svg" width="28" height="28" align="texttop" alt=""> Extensions
 
 | Capability | Details |
 |---|---|
-| **Game covers** | Four-level fallback: Steam local cache → Steam CDN → EXE icon → letter tile; optional manual picking via SteamGridDB |
+| **Game covers** | Use the Steam cache, Steam CDN, executable icon or a letter tile, in that order. You can also pick covers through SteamGridDB. |
 | **Extensions page** | A dedicated settings tab hosting covers and future extensions |
 
 ## Getting started
 
-**Binary**: grab `Game.Manage.Center_0.5.0_x64-setup.exe` from
-[Releases](https://github.com/LinkJudge/Game-Manage-Center/releases) and install (Windows 10/11 x64).
+**Binary**
 
-The installer bundles the v0.5 snapshot database (52k+ games). You can also download
-[`gm-database.db`](https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.5.0/gm-database.db)
-for source builds. The installed app downloads the asset directly from Releases through "Settings → Saves".
+Download and run the [v0.6.0 Windows x64 installer](https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.6.0/Game.Manage.Center_0.6.0_x64-setup.exe) on Windows 10 or Windows 11.
 
-**From source**:
+The installer includes the game database. You can also download [`gm-database.db`](https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.6.0/gm-database.db) from the [release page](https://github.com/LinkJudge/Game-Manage-Center/releases/tag/v0.6.0). In the app, use Settings → Saves to update the database.
 
-```bash
+**From source**
+
+You need Node.js 20.19+ (20.x) or 22.12+, Rust stable, Visual Studio Build Tools with the C++ desktop workload, and Python 3.10+.
+
+```powershell
 npm ci
-curl.exe -fL -o src-tauri/resources/database.db https://github.com/LinkJudge/Game-Manage-Center/releases/latest/download/gm-database.db
-npm run tauri dev      # development
-npm run tauri build    # NSIS installer
+curl.exe -fL -o src-tauri/resources/database.db https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.6.0/gm-database.db
+python scripts/db/make_release_db.py --check
+npm run tauri build
 ```
 
-Requires Node 20.19+ (20.x) or 22.12+, Rust stable, Visual Studio Build Tools (C++ desktop workload).
+Use `npm run tauri dev` for development. The build command creates an NSIS installer.
 
 ## Tech stack
 
@@ -106,10 +102,9 @@ Requires Node 20.19+ (20.x) or 22.12+, Rust stable, Visual Studio Build Tools (C
 | Engine | Rust — `gm-core` crate, UI-independent and unit-tested; workspace tests also cover the command layer |
 | Frontend | React 19 + TypeScript + Tailwind 4 |
 | Components | Radix UI (shadcn-style) |
-| Data | SQLite (52,202 games, self-collected pipeline: PCGamingWiki / Steam / XiaoHeiHe) |
+| Data | SQLite (game catalog and save paths) |
 
-The engine exposes a module registry (`crates/core/src/module.rs`) so future sources and modules
-plug in without redesign.
+The engine exposes a module registry in `crates/core/src/module.rs`.
 
 ## Project layout
 
@@ -123,7 +118,7 @@ Game-Manage-Center/
 ├── scripts/
 │   ├── pcgw/              PCGamingWiki collection pipeline
 │   ├── zh-names/          Chinese name collection (incl. Traditional, Japanese channels)
-│   ├── db/                Release database export (raw responses trimmed)
+│   ├── db/                Release database export and validation
 │   └── preflight.py       Pre-release compliance check
 └── docs/                  Data-source notes, database report
 ```
@@ -134,7 +129,8 @@ Game-Manage-Center/
 - [x] <img src="public/icons/trainer.svg" width="18" align="texttop" alt=""> **Trainers** — catalog search, download & install, launch and update (v0.2.0)
 - [x] **Visuals & multi-source** — UI redesign, cover pipeline, source collapsing (v0.4.0)
 - [x] **Data ownership & trilingual UI** — self-collected database, cloud saves, zh-Hans/zh-Hant/en (v0.5.0)
-- [ ] <img src="public/icons/mod.svg" width="18" align="texttop" alt=""> **MODs** — install, version management, conflict resolution (v0.6)
+- [x] **Multi-platform scanning and cloud backups** (v0.6.0)
+- [ ] <img src="public/icons/mod.svg" width="18" align="texttop" alt=""> **MODs** — install, version management, conflict resolution
 
 ## License
 
@@ -145,12 +141,11 @@ Game-Manage-Center/
 | Data | Source | License |
 |---|---|---|
 | Game catalog, save paths | [PCGamingWiki](https://www.pcgamingwiki.com) community (self-collected incremental pipeline) | CC BY-NC-SA |
-| Game names | Steam store API / XiaoHeiHe (self-collected, zh-Hans / zh-Hant / en) | Belongs to respective authors |
-| Trainer catalog | FLiNG ([flingtrainer.com](https://flingtrainer.com)) public pages | Copyright of respective authors; catalog metadata only |
+| Game names | Steam, XiaoHeiHe and verified original store titles | Belongs to respective authors |
+| Trainer catalog | [FLiNG](https://flingtrainer.com), its archive and XiaoXing | Copyright of respective authors. Catalog metadata only. |
 | Game covers | Steam CDN / local cache / SteamGridDB (optional) | Belongs to respective platforms |
 
-**The bundled database must not be used commercially**; switch data sources or obtain permission
-before any commercial use.
+**The bundled database is for non-commercial use.** Use a different data source or obtain permission for commercial use.
 
 Trainer binaries are distributed by FLiNG officially; this app only downloads and manages them,
 and **never modifies or re-distributes** trainer files. The XiaoXing source works the same way —
@@ -184,7 +179,7 @@ is not liable for data loss caused by misuse, third-party trainers or game updat
 
 ```bash
 cd src-tauri
-cargo test --workspace     # engine & command-layer unit tests (120+ cases)
+cargo test --workspace     # engine and command-layer unit tests
 cargo clippy --workspace   # lint
 ```
 

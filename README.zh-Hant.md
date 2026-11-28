@@ -4,12 +4,12 @@
 
 # 遊戲管理中心
 
-**Game Manage Center** · 統一管理遊戲的存檔、修改器與 MOD
+**Game Manage Center** · 統一管理遊戲存檔和修改器
 
 [简体中文](README.md) | 繁體中文 | [English](README.en.md)
 
 [![License](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.0-2ea44f.svg)](https://github.com/LinkJudge/Game-Manage-Center/releases)
+[![Version](https://img.shields.io/badge/version-0.6.0-2ea44f.svg)](https://github.com/LinkJudge/Game-Manage-Center/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6.svg)](#)
 [![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB.svg)](https://tauri.app)
 [![React](https://img.shields.io/badge/React-19-61DAFB.svg)](https://react.dev)
@@ -19,11 +19,9 @@
 
 ---
 
-存檔散落在登錄檔、`AppData`、`Documents` 和遊戲自己的安裝目錄裡，解除安裝遊戲時又常常一起刪掉。
-這個工具把「找出存檔 → 備份 → 還原」和「找修改器 → 下載 → 啟動」收進一個視窗。
+遊戲存檔分散在 `AppData`、`Documents` 和遊戲安裝目錄裡。遊戲管理中心把「尋找存檔 → 備份 → 還原」和「尋找修改器 → 下載 → 啟動」收在一個視窗。
 
-收錄 **52,202 個遊戲條目**，其中 **15,266 條**含存檔/設定路徑範本，內建**風靈月影 + 舊檔 + 小幸**三源修改器目錄（1,284 條），
-遊戲名支援**簡體 / 繁體 / 英文**三語顯示。v0.5.0 安裝包約 **10.2 MiB**。
+內建資料庫收錄 **52,182 款遊戲**，其中 **14,234 款**有 Windows 存檔或設定路徑。修改器目錄收錄 **1,284 筆**，遊戲名稱支援簡體、繁體和英文。v0.6.0 安裝包約 **12.5 MiB**。
 
 ## 功能
 
@@ -31,69 +29,70 @@
 
 | 能力 | 說明 |
 |---|---|
-| **本機掃描** | 識別 Steam / Epic / GOG / EA / Rockstar / 育碧 / 戰網的庫根目錄與已安裝遊戲；Steam AppID 精確匹配，支援多帳號路徑與萬用模板 |
-| **備份** | 單遊戲或批次一鍵備份；可選 zip 壓縮；按「存檔 / 設定 / 登錄檔」語義分子目錄 |
-| **自動備份** | 存檔檔案變化即備份（10 秒冷卻去抖），或偵測到遊戲結束時備份 |
-| **還原** | 智慧衝突偵測——本機檔案比備份新時先提示確認；登錄檔條目一併還原 |
-| **雲端備份** | WebDAV 雲存檔：備份打包上傳、雲端列表、下載還原；標準協議，不鎖廠商 |
+| **本機掃描** | 識別 Steam / Epic / GOG / Ubisoft Connect / EA app / Xbox 的已安裝遊戲。支援依平台篩選，尚未找到存檔的遊戲也會顯示。 |
+| **備份** | 單款或批次備份存檔和設定檔案，可選 ZIP 壓縮。 |
+| **自動備份** | 開啟後，在存檔檔案變更或遊戲結束時自動備份。 |
+| **還原** | 本機檔案比備份新時先提示確認。已有備份中的登錄檔項目仍可還原。 |
+| **雲端備份** | 透過 WebDAV 分別上傳、查看和下載存檔與修改器備份。 |
 | **備份管理** | 輪換上限、永久固定、刪除、備份位置遷移 |
-| **深度掃描** | 全庫解析，找回已解除安裝遊戲的殘留存檔 |
-| **自訂遊戲** | 手動加入任意路徑或登錄檔項 |
+| **深度掃描** | 尋找已解除安裝遊戲留下的存檔和設定檔案。 |
+| **自訂遊戲** | 手動加入遊戲及要備份的檔案或資料夾。 |
 | **系統匣** | 關窗可駐留背景，系統匣選單可直接還原或結束 |
 
 ### <img src="public/icons/trainer.svg" width="28" height="28" align="texttop" alt=""> 修改器管理
 
 | 能力 | 說明 |
 |---|---|
-| **目錄搜尋** | 中英文檢索；子字串 / 縮寫 / 拼音橋接 / 糾錯多策略模糊匹配，按相關度排序 |
-| **聯動匹配** | 按掃描到的已安裝遊戲，精確列出每款遊戲可用的修改器 |
-| **下載安裝** | 顯示下載進度，支援長度及解壓縮校驗和取消；網路讀取或解壓縮期間取消可能延遲；按「遊戲 / 版本包」管理安裝 |
+| **目錄搜尋** | 支援簡體、繁體和英文，可用關鍵字、縮寫和拼音搜尋。 |
+| **聯動匹配** | 依已安裝的遊戲比對目錄中的修改器。 |
+| **下載安裝** | 顯示下載進度，支援下載長度和解壓縮校驗。等待網路回應時可取消。依遊戲和版本套件管理安裝。 |
 | **已安裝管理** | 啟動（自動彈 UAC 提權）、開啟目錄、刪除、就地更新（先裝新包再刪舊包） |
-| **多來源** | 風靈月影主站 765 + 歷史歸檔 464 + 小幸 55，共 **1,284 條**；同一遊戲多來源摺疊為一行，按需選擇 |
+| **多來源** | 風靈月影主站 765 筆、歷史歸檔 464 筆、小幸 55 筆。同一款遊戲的多個來源合併顯示。 |
 | **命名規則** | 顯示來源原名，原名非目標語言時用遊戲庫譯名兜底 |
 | **殘留偵測** | 已安裝但遊戲已解除安裝的修改器單獨歸類，可一鍵清理 |
 | **Defender 助手** | 一鍵把修改器目錄加入排除項，避免防毒誤刪 |
 
 ### <img src="public/icons/mod.svg" width="28" height="28" align="texttop" alt=""> MOD 管理
 
-入口已在 v0.5.0 開放，功能規劃中（安裝、版本管理與衝突排查）。
+目前提供 MOD 頁面入口。安裝、版本管理與衝突排查仍在規劃中。
 
 ### <img src="public/icons/settings.svg" width="28" height="28" align="texttop" alt=""> 設定與更新
 
 | 能力 | 說明 |
 |---|---|
-| **軟體更新** | 每次啟動 / 7 天 / 30 天 / 從不，四檔可調 |
+| **軟體更新** | 一般更新提醒可設為每次啟動、7 天、30 天或從不。[更新策略](docs/update-policy.md) |
 | **資料庫更新** | 應用內從 Release 拉取最新資料庫資產（`gm-database.db`），校驗後原子替換 |
 | **目錄更新** | 修改器目錄線上更新，完整校驗通過才替換並熱重載 |
-| **三語介面** | 簡體 / 繁體 / 英文即點即換；遊戲名依語言回退：簡體模式簡→繁→英，繁體模式繁→英，英文模式英文 |
-| **視覺** | 玻璃材質標題欄、彩色功能區圖示 + 線稿圖示隨深淺色主題自動切換 |
+| **三語介面** | 支援簡體中文、繁體中文和英文。缺少簡體名稱時依序顯示繁體和英文。缺少繁體名稱時顯示英文。 |
+| **視覺** | 彩色功能圖示搭配線條圖示，支援淺色和深色主題。 |
 
 ### <img src="public/icons/extensions.svg" width="28" height="28" align="texttop" alt=""> 擴充功能
 
 | 能力 | 說明 |
 |---|---|
-| **遊戲封面** | Steam 本機快取 → Steam CDN → EXE 圖示 → 字母圖示塊四級回退；支援 SteamGridDB 手動選圖 |
+| **遊戲封面** | 依序使用 Steam 本機快取、Steam CDN、程式圖示或字母圖示。支援透過 SteamGridDB 手動選圖。 |
 | **擴充頁** | 設定內獨立頁籤，承載封面等擴充功能 |
 
 ## 快速開始
 
-**直接使用**：到 [Releases](https://github.com/LinkJudge/Game-Manage-Center/releases) 下載
-`Game.Manage.Center_0.5.0_x64-setup.exe`，雙擊安裝（Windows 10/11 x64）。
+**直接使用**
 
-安裝包內建 0.5 快照資料庫（5.2 萬遊戲）；也可單獨下載
-[`gm-database.db`](https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.5.0/gm-database.db)，
-也可直接在「設定 → 存檔」裡從 Release 線上更新；本機下載檔案用於原始碼建置資源準備。
+下載 [v0.6.0 Windows x64 安裝程式](https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.6.0/Game.Manage.Center_0.6.0_x64-setup.exe)，按兩下安裝。支援 Windows 10 和 Windows 11。
 
-**從原始碼建置**：
+安裝包內建遊戲資料庫。也可從[發布頁面](https://github.com/LinkJudge/Game-Manage-Center/releases/tag/v0.6.0)下載 [`gm-database.db`](https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.6.0/gm-database.db)。已安裝的程式可在「設定 → 存檔」更新資料庫。
 
-```bash
+**從原始碼建置**
+
+需要 Node.js 20.19+（20.x）或 22.12+、Rust stable、Visual Studio C++ 建置工具和 Python 3.10+。
+
+```powershell
 npm ci
-curl.exe -fL -o src-tauri/resources/database.db https://github.com/LinkJudge/Game-Manage-Center/releases/latest/download/gm-database.db
-npm run tauri dev      # 開發執行
-npm run tauri build    # 打包安裝程式（NSIS）
+curl.exe -fL -o src-tauri/resources/database.db https://github.com/LinkJudge/Game-Manage-Center/releases/download/v0.6.0/gm-database.db
+python scripts/db/make_release_db.py --check
+npm run tauri build
 ```
 
-需要 Node 20.19+（20.x）或 22.12+、Rust stable、Visual Studio Build Tools（C++ 桌面開發）。
+開發時執行 `npm run tauri dev`。建置命令會產生 NSIS 安裝程式。
 
 ## 技術棧
 
@@ -103,9 +102,9 @@ npm run tauri build    # 打包安裝程式（NSIS）
 | 引擎 | Rust — `gm-core` crate，與介面無關、可獨立單測；workspace 同時測試命令層 |
 | 前端 | React 19 + TypeScript + Tailwind 4 |
 | 元件 | Radix UI（shadcn 風格封裝） |
-| 資料 | SQLite（52,202 遊戲，自採管道：PCGamingWiki / Steam / 小黑盒） |
+| 資料 | SQLite（遊戲目錄與存檔路徑） |
 
-引擎層用模組註冊表（`crates/core/src/module.rs`）為各模組預留統一接入點，後續來源與模組即插即用。
+引擎層透過模組註冊表（`crates/core/src/module.rs`）為各模組提供統一接入點。
 
 ## 專案結構
 
@@ -119,7 +118,7 @@ Game-Manage-Center/
 ├── scripts/
 │   ├── pcgw/              PCGamingWiki 採集管道
 │   ├── zh-names/          中文名補全（含繁體、日文通道）
-│   ├── db/                發布庫匯出（裁剪原始回應）
+│   ├── db/                發布庫匯出與校驗
 │   └── preflight.py       發布前合規自檢
 └── docs/                  資料來源總表、資料庫報告
 ```
@@ -130,7 +129,8 @@ Game-Manage-Center/
 - [x] <img src="public/icons/trainer.svg" width="18" align="texttop" alt=""> **修改器** — 目錄搜尋、下載安裝、啟動與更新（v0.2.0）
 - [x] **視覺與多來源** — 介面重做、封面鏈、多來源摺疊（v0.4.0）
 - [x] **資料自主與三語** — 自採資料庫、雲端存檔、簡繁英介面與遊戲名（v0.5.0）
-- [ ] <img src="public/icons/mod.svg" width="18" align="texttop" alt=""> **MOD** — 安裝、版本管理與衝突排查（v0.6）
+- [x] **多平台掃描與雲端備份**（v0.6.0）
+- [ ] <img src="public/icons/mod.svg" width="18" align="texttop" alt=""> **MOD** — 安裝、版本管理與衝突排查
 
 ## 授權
 
@@ -141,11 +141,11 @@ Game-Manage-Center/
 | 資料 | 來源 | 授權 |
 |---|---|---|
 | 遊戲目錄、存檔路徑 | [PCGamingWiki](https://www.pcgamingwiki.com) 社群（自採管道增量同步） | CC BY-NC-SA（署名-非商業性使用-相同方式共享） |
-| 遊戲名 | Steam 商店 API / 小黑盒（自採，簡繁英） | 各歸原作者 |
-| 修改器目錄 | 風靈月影（[flingtrainer.com](https://flingtrainer.com)）公開頁面 | 版權歸原作者，僅收錄目錄資訊 |
+| 遊戲名 | Steam、小黑盒及已核實的原平台名稱 | 各歸原作者 |
+| 修改器目錄 | [風靈月影](https://flingtrainer.com)、歷史歸檔及小幸 | 版權歸原作者，僅收錄目錄資訊 |
 | 遊戲封面 | Steam CDN / 本機快取 / SteamGridDB（可選） | 各歸屬原平台 |
 
-**資料庫檔案禁止用於商業用途**；若計劃商用需更換資料來源或取得授權。
+**資料庫僅限非商業用途。** 商業專案需更換資料來源或取得授權。
 
 修改器軟體本體由風靈月影官方分發，本應用僅提供下載與管理，**不修改、不再分發**任何修改器檔案。
 小幸來源同理——只開啟其官網 / 網盤頁面，不繞過任何授權或付費機制。
@@ -177,7 +177,7 @@ Game-Manage-Center/
 
 ```bash
 cd src-tauri
-cargo test --workspace     # 引擎與命令層單元測試（120+ 用例）
+cargo test --workspace     # 引擎與命令層單元測試
 cargo clippy --workspace   # 靜態檢查
 ```
 
