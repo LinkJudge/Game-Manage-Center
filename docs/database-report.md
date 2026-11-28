@@ -21,10 +21,21 @@
 各系统路径数存在交集，不可直接相加得到覆盖游戏数。“有路径”表示数组非空，不证明当前机器上真实存在该路径。
 历史报告的“52,033条、100%有路径”已作废：0.3/0.4 tag 中实际有路径的为15,219条，其余条目路径数组为空。
 
+## 可复现统计
+
+从仓库根运行：
+
+```powershell
+python scripts/db/catalog_stats.py --db src-tauri/resources/database.db
+python scripts/db/make_release_db.py --check
+```
+
+第一条统计游戏、名称、路径与来源规模；第二条检查结构、完整性和旧版兼容列。
+
 ## 数据职责
 
 games 保存最终采用的名称和目录字段；name_sources/steam_names/extra_names 保留各来源明细。
-开发全量库保留原始响应；发布数据库裁去原始响应表，通过 Release 附件分发。
+采集写 scripts/pcgw/database/gmc-dev-full.db；开发全量库保留 gzip raw，发布库裁剪 raw。
 发布副本增加旧版列的虚拟别名，不重复制名称数据。原始源库不受导出影响。
 
 名字来源及采集方式见 [data-sources.md](data-sources.md)。
