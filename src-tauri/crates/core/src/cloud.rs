@@ -9,8 +9,11 @@
 //! - 产物是**可直接使用的备份**：解压到 Backups/<游戏名>/ 下即可被应用识别。
 
 use crate::backup::{BackupManifest, ManifestEntry};
+use crate::trainers::install::{self, InstalledTrainer, TrainerManifest};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -92,6 +95,18 @@ pub fn build_bundle(
     out_zip: &Path,
     exclude_registry: bool,
 ) -> Result<BundleInfo, String> {
+    build_bundle_indexed(instance_dir, instance_dir.parent().unwrap_or_else(|| Path::new("")),
+        backup_title, created_at, out_zip, exclude_registry)
+}
+
+pub fn build_bundle_indexed(
+    instance_dir: &Path,
+    index_dir: &Path,
+    backup_title: &str,
+    created_at: &str,
+    out_zip: &Path,
+    exclude_registry: bool,
+) -> Result<BundleInfo, String> {
     let manifest_path = instance_dir.join("manifest.json");
     let manifest_text = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("读取清单失败: {e}"))?;
@@ -124,18 +139,13 @@ pub fn build_bundle(
     zip.write_all(manifest_json.as_bytes()).map_err(|e| e.to_string())?;
 
     // 游戏目录的归属索引（含 pcgwId + title）。没有它，下载回来就无法确定属于哪个游戏。
-    if let Some(parent) = instance_dir.parent() {
-        let idx = parent.join("game.json");
-        if idx.exists() {
-            if let Ok(text) = std::fs::read(&idx) {
-                zip.start_file(
-                    "game.json",
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
-                )
-                .map_err(|e| e.to_string())?;
-                zip.write_all(&text).map_err(|e| e.to_string())?;
-            }
-        }
+    if let Ok(text) = std::fs::read(index_dir.join("game.json")) {
+        zip.start_file(
+            "game.json",
+            SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+        )
+        .map_err(|e| e.to_string())?;
+        zip.write_all(&text).map_err(|e| e.to_string())?;
     }
 
     let mut raw_size = 0u64;
@@ -398,6 +408,122 @@ fn write_stream<R: Read>(reader: &mut R, dest: &Path) -> Result<(), String> {
     let mut out = File::create(dest).map_err(|e| format!("写入 {} 失败: {e}", dest.display()))?;
     std::io::copy(reader, &mut out).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+const TRAINER_MANIFEST: &str = "manifest.json";
+
+fn trainer_path_component(value: &str) -> bool {
+    if value.is_empty() || value.trim_end_matches(['.', ' ']) != value
+        || value.chars().any(|c| c.is_control() || "<>:/\\|?*\"".contains(c))
+    {
+        return false;
+    }
+    let stem = value.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|s| matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        })
+}
+
+fn trainer_files(manifest: &TrainerManifest) -> Result<BTreeSet<&str>, String> {
+    let mut files = BTreeSet::new();
+    let mut keys = BTreeSet::new();
+    if manifest.schema != install::MANIFEST_SCHEMA || manifest.files.is_empty() {
+        return Err("修改器备份清单无效".into());
+    }
+    for name in &manifest.files {
+        if name.eq_ignore_ascii_case(TRAINER_MANIFEST)
+            || !name.split('/').all(trainer_path_component)
+            || !keys.insert(name.to_lowercase())
+        {
+            return Err("修改器备份含无效或重复的文件名".into());
+        }
+        files.insert(name.as_str());
+    }
+    if manifest.primary_exe.as_deref().is_some_and(|name| !files.contains(name)) {
+        return Err("修改器备份缺少主程序".into());
+    }
+    Ok(files)
+}
+
+/// Archive only files owned by the installed package.
+pub fn build_trainer_bundle(root: &Path, trainer: &InstalledTrainer) -> Result<(String, Vec<u8>), String> {
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let folder = Path::new(&trainer.folder).canonicalize().map_err(|e| e.to_string())?;
+    if !folder.starts_with(&root) {
+        return Err("修改器目录在安装根目录之外".into());
+    }
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file(TRAINER_MANIFEST, SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut zip, &trainer.manifest).map_err(|e| e.to_string())?;
+    for name in trainer_files(&trainer.manifest)? {
+        let path = folder.join(name).canonicalize().map_err(|e| format!("{name}: {e}"))?;
+        if !path.starts_with(&folder) || !path.is_file() {
+            return Err(format!("修改器文件不在安装包内：{name}"));
+        }
+        zip.start_file(name, opts_for(&path)).map_err(|e| e.to_string())?;
+        std::io::copy(&mut File::open(&path).map_err(|e| e.to_string())?, &mut zip)
+            .map_err(|e| e.to_string())?;
+    }
+    let bytes = zip.finish().map_err(|e| e.to_string())?.into_inner();
+    let digest = Sha256::digest(&bytes);
+    let title: String = safe_name(&trainer.manifest.meta.game_name).chars().take(20).collect();
+    let package: String = safe_name(&install::package_folder_name(&trainer.manifest.meta.file))
+        .chars().take(24).collect();
+    Ok((format!("{title}__{package}__{digest:x}.zip"), bytes))
+}
+
+#[derive(serde::Serialize)]
+pub struct TrainerRestore {
+    pub title: String,
+    pub restored: bool,
+}
+
+pub fn restore_trainer_bundle(bytes: Vec<u8>, root: &Path) -> Result<TrainerRestore, String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let manifest: TrainerManifest = {
+        let entry = zip.by_name(TRAINER_MANIFEST).map_err(|e| e.to_string())?;
+        serde_json::from_reader(entry.take(1024 * 1024)).map_err(|e| e.to_string())?
+    };
+    let files = trainer_files(&manifest)?;
+    if zip.len() != files.len() + 1 {
+        return Err("修改器备份中的文件与清单不符".into());
+    }
+    let game = install::game_folder_name(&manifest.meta.game_name);
+    let package = install::package_folder_name(&manifest.meta.file);
+    if !trainer_path_component(&game) || !trainer_path_component(&package) {
+        return Err("修改器备份的安装目录无效".into());
+    }
+    std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let game_dir = root.join(game);
+    std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
+    let game_dir = game_dir.canonicalize().map_err(|e| e.to_string())?;
+    if !game_dir.starts_with(&root) {
+        return Err("修改器目录在安装根目录之外".into());
+    }
+    let destination = game_dir.join(package);
+    let title = manifest.meta.game_name.clone();
+    if destination.try_exists().map_err(|e| e.to_string())? {
+        return Ok(TrainerRestore { title, restored: false });
+    }
+    let staging = tempfile::Builder::new().prefix(".staging-cloud-").tempdir_in(&root)
+        .map_err(|e| e.to_string())?;
+    for name in files {
+        let mut entry = zip.by_name(name).map_err(|e| e.to_string())?;
+        if entry.is_dir() || entry.is_symlink() {
+            return Err(format!("修改器备份中的条目不是文件：{name}"));
+        }
+        let path = staging.path().join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        write_stream(&mut entry, &path)?;
+    }
+    let manifest_file = File::create(staging.path().join(TRAINER_MANIFEST)).map_err(|e| e.to_string())?;
+    serde_json::to_writer_pretty(manifest_file, &manifest).map_err(|e| e.to_string())?;
+    std::fs::rename(staging.path(), &destination).map_err(|e| e.to_string())?;
+    Ok(TrainerRestore { title, restored: true })
 }
 
 /// 目标目录已存在时追加 _2/_3…，避免覆盖本地已有备份

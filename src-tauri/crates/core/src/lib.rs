@@ -13,7 +13,10 @@ pub mod cloud;
 pub mod backup;
 pub mod custom;
 pub mod database;
+pub mod catalog_overlay;
 pub mod detect;
+pub mod installed;
+pub mod products;
 pub mod module;
 pub mod platform;
 pub mod paths;
@@ -23,6 +26,8 @@ pub mod scanner;
 pub mod settings;
 pub mod trainers;
 pub mod vdf;
+#[cfg(target_os = "windows")]
+mod xbox;
 
 /// 从游戏标题生成 Steam/GOG 安装目录名的兜底推断：
 /// 去掉 Windows 文件系统非法字符 `\/:*?"<>|` 并 trim。

@@ -183,6 +183,18 @@ pub fn acf_installdir(acf: &Vdf) -> Option<&str> {
         .and_then(Vdf::as_str)
 }
 
+/// LastPlayed is a Unix timestamp in seconds. Steam uses zero for no play history.
+pub fn acf_last_played_ms(acf: &Vdf) -> Option<u64> {
+    let seconds: u64 = acf
+        .get("AppState")
+        .unwrap_or(acf)
+        .get("LastPlayed")?
+        .as_str()?
+        .parse()
+        .ok()?;
+    (seconds > 0).then_some(seconds)?.checked_mul(1000)
+}
+
 /// loginusers.vdf → AutoLogin == 1 的账号
 pub fn steam_autologin_account(vdf: &Vdf) -> Option<(String, String, String, String)> {
     let users = vdf.get("users")?;

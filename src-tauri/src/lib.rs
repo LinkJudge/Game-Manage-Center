@@ -2,6 +2,10 @@
 mod game_cover;
 mod steamgriddb;
 mod webdav;
+mod download;
+mod required_update;
+mod required_update_commands;
+use required_update_commands::{required_update_status, check_required_update, open_required_update, exit_app};
 
 use gm_core::settings::AppSettings;
 use serde::{Deserialize, Serialize};
@@ -15,6 +19,8 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     /// 当前生效的存档数据库路径：内置资源，或用户更新版（app_data/database.db）
     pub db_path: Mutex<PathBuf>,
+    /// 内置目录保留为路径补全来源，不被旧用户更新库遮蔽。
+    pub bundled_db_path: PathBuf,
     pub settings_path: PathBuf,
     pub app_data_dir: PathBuf,
     pub custom_games_path: PathBuf,
@@ -45,10 +51,7 @@ fn write_or_recover<T>(l: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<
 
 impl AppState {
     fn backups_root(&self) -> PathBuf {
-        let root = self
-            .settings
-            .lock()
-            .unwrap()
+        let root = lock_or_recover(&self.settings)
             .backup_path
             .as_ref()
             .map(PathBuf::from)
@@ -119,7 +122,8 @@ fn version_newer(tag: &str, current: &str) -> bool {
 }
 
 #[tauri::command]
-async fn check_app_update() -> Result<AppUpdateInfo, String> {
+async fn check_app_update(app: tauri::AppHandle) -> Result<AppUpdateInfo, String> {
+    if check_required_update(app).await?.required { return Err("UPDATE_REQUIRED".into()); }
     const RELEASES_API: &str =
         "https://api.github.com/repos/LinkJudge/Game-Manage-Center/releases/latest";
     const RELEASE_PAGE: &str =
@@ -465,6 +469,7 @@ fn effective_proxy() -> Option<String> {
 /// 下载客户端：站点要求 UA + Referer；代理走环境变量或 Windows 系统代理
 fn download_client() -> Result<reqwest::blocking::Client, String> {
     let mut builder = reqwest::blocking::Client::builder()
+        .no_proxy()
         .user_agent(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
         )
@@ -525,74 +530,6 @@ fn shown_total(total: u64, done: u64) -> u64 {
     }
 }
 
-/// 单流下载。`fallback_total` 是目录里记录的包大小，用作进度分母。
-///
-/// flingtrainer 的下载响应经常是 chunked（没有 Content-Length）。曾经试过
-/// 用 `Range: bytes=0-0` 探测总长（0.3 的做法），但实测**探测要 7.9 秒，
-/// 而整个包下载只要 1.8 秒**——探测比下载还慢，还没等它回来文件就下完了，
-/// 纯粹白等一轮。所以直接拿目录里的 sizeBytes 当分母，立刻就有百分比。
-fn download_single_stream(
-    client: &reqwest::blocking::Client,
-    url: &reqwest::Url,
-    referer: &str,
-    tmp_file: &std::path::Path,
-    cancel: &AtomicBool,
-    emit: &dyn Fn(&str, u64, u64),
-    fallback_total: u64,
-) -> Result<u64, String> {
-    use std::io::{Read, Write};
-    ensure_not_cancelled(cancel)?;
-    let mut resp = client
-        .get(url.clone())
-        .header("Referer", referer)
-        .send()
-        .map_err(|e| format!("下载请求失败: {e}"))?
-        .error_for_status()
-        .map_err(|e| {
-            format!(
-                "下载被拒绝（{}）。站点可能开启风控，稍后再试",
-                e.status().unwrap_or_default()
-            )
-        })?;
-    ensure_not_cancelled(cancel)?;
-    // 响应自带 Content-Length 最准；没有（chunked）就用目录里的包大小兜底。
-    // 0 表示"确实不知道总量"，前端据此画往返滑动条而不是百分比。
-    let declared = resp.content_length().unwrap_or(0);
-    let total = if declared > 0 { declared } else { fallback_total };
-    let mut file =
-        std::fs::File::create(tmp_file).map_err(|e| format!("创建临时文件失败: {e}"))?;
-    // 缓冲 8KB（原来 64KB）：网络慢时一次 read 要等好几秒才返回，
-    // 进度条就会"卡住不动"。小缓冲让进度每几百毫秒更新一次，观感好得多。
-    let mut buf = [0u8; 8 * 1024];
-    let mut done = 0u64;
-    let mut last_emit = std::time::Instant::now();
-    loop {
-        ensure_not_cancelled(cancel)?;
-        let n = resp.read(&mut buf).map_err(|e| format!("下载中断: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        file.write_all(&buf[..n]).map_err(|e| format!("写入失败: {e}"))?;
-        done += n as u64;
-        if last_emit.elapsed() >= std::time::Duration::from_millis(150) {
-            emit("download", done, shown_total(total, done));
-            last_emit = std::time::Instant::now();
-        }
-    }
-    file.flush().map_err(|e| e.to_string())?;
-    emit("download", done, shown_total(total, done));
-    // 服务端声明的长度不可信：flingtrainer 页面标的 zip 大小是 1,027,604，
-    // Range 探测回的 content-range 也写 1,029,292，实际完整 GET 却是 1,885,696
-    // （服务器把 .zip 当目录、直接吐出里面的 exe）。所以只校验「不能少于声明值」，
-    // 多了就按实测值接受——否则会把正常下载判成"不完整"。
-    if declared > 0 && done < declared {
-        return Err(format!(
-            "下载不完整：应收到 {declared} 字节，实际只收到 {done} 字节，请重试"
-        ));
-    }
-    Ok(done)
-}
-
 /// 阻塞式下载 + 安装（进度事件照发）；调用方负责放在 spawn_blocking 里。
 /// 7z 路径由命令层解析后显式传入（打包环境位于资源目录）。
 fn download_and_install_blocking(
@@ -630,7 +567,6 @@ fn download_and_install_blocking(
     let tmp_dir = root.join(format!(".download-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
     let result = (|| -> Result<gm_core::trainers::install::InstalledTrainer, String> {
-        let client = download_client()?;
         let tmp_file = tmp_dir.join("package.bin");
         ensure_not_cancelled(cancel)?;
 
@@ -648,8 +584,7 @@ fn download_and_install_blocking(
             .map_err(|e| format!("下载地址无效: {e}"))?;
         let fallback_total = meta.size_bytes.unwrap_or(0);
         ensure_not_cancelled(cancel)?;
-        let total = download_single_stream(
-            &client,
+        let total = download::transfer(
             &url,
             &meta.page_url,
             &tmp_file,
@@ -669,6 +604,11 @@ fn download_and_install_blocking(
         emit("extract", 0, total);
         let outcome =
             gm_core::trainers::install::install_package(&tmp_file, &meta, root, sevenz)?;
+        if cancel.load(Ordering::SeqCst) {
+            gm_core::trainers::install::delete_installed(root, &outcome.folder)
+                .map_err(|e| format!("已取消，但清理新安装文件失败: {e}"))?;
+            return Err(cancelled_error());
+        }
         emit("done", total, total);
 
         Ok(gm_core::trainers::install::InstalledTrainer {
@@ -1000,10 +940,26 @@ struct CloudUploadReport {
     failed: usize,
     bytes: u64,
     errors: Vec<String>,
+    stopped: Option<String>,
 }
 
-/// 云端目录名（固定一级目录，所有备份平铺在里面）
 const CLOUD_DIR: &str = "GameManageCenter";
+const CLOUD_SAVES: &str = "Saves";
+const CLOUD_TRAINERS: &str = "Trainers";
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum CloudBackupKind {
+    Save,
+    Trainer,
+}
+
+#[derive(serde::Serialize)]
+struct CloudBackupEntry {
+    #[serde(flatten)]
+    remote: webdav::RemoteEntry,
+    kind: CloudBackupKind,
+}
 
 /// 遍历备份根目录：返回 (游戏目录名, 实例目录, 时间戳)
 fn collect_instances(root: &std::path::Path) -> Vec<(String, std::path::PathBuf, String)> {
@@ -1023,15 +979,18 @@ fn collect_instances(root: &std::path::Path) -> Vec<(String, std::path::PathBuf,
         let mut inst_dirs: Vec<_> = insts.filter_map(|e| e.ok()).map(|e| e.path()).collect();
         inst_dirs.sort();
         for inst in inst_dirs {
-            // 实例目录必须含 manifest.json；同级的 game.json 是目录归属索引，跳过
-            if !inst.is_dir() || !inst.join("manifest.json").exists() {
+            let ts = if inst.is_dir() && inst.join("manifest.json").is_file() {
+                inst.file_name()
+            } else if inst.is_file() && inst.extension().is_some_and(|ext| ext == "zip") {
+                inst.file_stem()
+            } else {
+                None
+            };
+            let Some(ts) = ts.map(|name| name.to_string_lossy().into_owned()) else { continue };
+            if inst.is_file() && gm_core::backup::validate_date(&ts).is_err() {
                 continue;
             }
-            let ts = inst
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            out.push((game_name.clone(), inst.clone(), ts));
+            out.push((game_name.clone(), inst, ts));
         }
     }
     out
@@ -1050,19 +1009,22 @@ fn manifest_title(instance_dir: &std::path::Path) -> Option<String> {
 fn upload_all_blocking(
     cfg: &webdav::Config,
     root: &std::path::Path,
+    trainer_root: &std::path::Path,
 ) -> Result<CloudUploadReport, String> {
-    // 云端一级目录
-    webdav::ensure_dir(cfg, &[CLOUD_DIR])?;
-
-    let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for entry in webdav::list(cfg, CLOUD_DIR).unwrap_or_default() {
-        if let Some(name) = entry.path.rsplit('/').next() {
-            existing.insert(name.to_string());
-        }
+    let mut saves_on_server = std::collections::HashSet::new();
+    let mut trainers_on_server = std::collections::HashSet::new();
+    // An unreadable listing cannot safely be treated as an empty server.
+    for entry in list_cloud_files(cfg)? {
+        let name = entry.remote.path.rsplit('/').next().unwrap().to_owned();
+        match entry.kind {
+            CloudBackupKind::Save => saves_on_server.insert(name),
+            CloudBackupKind::Trainer => trainers_on_server.insert(name),
+        };
     }
 
-    let tmp_dir = std::env::temp_dir().join("gm-cloud-upload");
-    std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let tmp = tempfile::Builder::new().prefix("gm-cloud-upload-").tempdir()
+        .map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let tmp_dir = tmp.path();
 
     let mut report = CloudUploadReport {
         uploaded: 0,
@@ -1070,51 +1032,103 @@ fn upload_all_blocking(
         failed: 0,
         bytes: 0,
         errors: Vec::new(),
+        stopped: None,
     };
 
-    for (game_dir, inst_dir, created) in collect_instances(root) {
-        let title = manifest_title(&inst_dir).unwrap_or(game_dir);
-        let out_zip = tmp_dir.join(format!(
+    let instances = collect_instances(root);
+    if !instances.is_empty() {
+        webdav::ensure_dir(cfg, &[CLOUD_DIR, CLOUD_SAVES])?;
+    }
+    for (game_dir, instance, created) in instances {
+        let extracted = tmp_dir.join("instance");
+        let inst_dir = if instance.is_file() {
+            if let Err(e) = gm_core::backup::extract_zip(&instance, &extracted) {
+                report.failed += 1;
+                report.errors.push(format!("{game_dir}: {e}"));
+                let _ = std::fs::remove_dir_all(&extracted);
+                continue;
+            }
+            &extracted
+        } else {
+            &instance
+        };
+        let title = manifest_title(inst_dir).unwrap_or(game_dir);
+        let name = format!(
             "{}__{}.zip",
             gm_core::cloud::safe_name(&title),
             gm_core::cloud::safe_name(&created)
-        ));
-        match gm_core::cloud::build_bundle(&inst_dir, &title, &created, &out_zip, true) {
-            Ok(info) => {
-                if existing.contains(&info.file_name) {
-                    report.skipped += 1;
-                } else {
-                    match std::fs::read(&out_zip) {
-                        Ok(bytes) => {
-                            let remote = format!("{CLOUD_DIR}/{}", info.file_name);
-                            match webdav::upload(cfg, &remote, bytes) {
-                                Ok(n) => {
-                                    report.uploaded += 1;
-                                    report.bytes += n;
-                                }
-                                Err(e) => {
-                                    report.failed += 1;
-                                    report.errors.push(format!("{}: {e}", info.file_name));
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            report.failed += 1;
-                            report.errors.push(format!("{}: 读取压缩包失败 {e}", info.file_name));
-                        }
-                    }
+        );
+        let bundle = if saves_on_server.contains(&name) {
+            report.skipped += 1;
+            None
+        } else {
+            let out_zip = tmp_dir.join(&name);
+            let bundle = gm_core::cloud::build_bundle_indexed(
+                inst_dir, instance.parent().unwrap(), &title, &created, &out_zip, true,
+            ).and_then(|_| std::fs::read(&out_zip).map_err(|e| format!("读取压缩包失败：{e}")));
+            let _ = std::fs::remove_file(&out_zip);
+            Some(bundle)
+        };
+        if inst_dir == &extracted {
+            let _ = std::fs::remove_dir_all(&extracted);
+        }
+        match bundle {
+            Some(Ok(bytes)) => {
+                let remote = format!("{CLOUD_DIR}/{CLOUD_SAVES}/{name}");
+                if !send_cloud_backup(cfg, &remote, bytes, &mut report) {
+                    return Ok(report);
                 }
-                std::fs::remove_file(&out_zip).ok();
+                saves_on_server.insert(name);
             }
-            Err(e) => {
+            Some(Err(e)) => {
                 report.failed += 1;
                 report.errors.push(format!("{title}: {e}"));
             }
+            None => {}
         }
     }
 
-    std::fs::remove_dir_all(&tmp_dir).ok();
+    let trainers = gm_core::trainers::install::scan_installed(trainer_root);
+    if !trainers.is_empty() {
+        if let Err(error) = webdav::ensure_dir(cfg, &[CLOUD_DIR, CLOUD_TRAINERS]) {
+            report.stopped = Some(error);
+            return Ok(report);
+        }
+        for trainer in trainers {
+            match gm_core::cloud::build_trainer_bundle(trainer_root, &trainer) {
+                Ok((name, _)) if trainers_on_server.contains(&name) => report.skipped += 1,
+                Ok((name, bytes)) => {
+                    let remote = format!("{CLOUD_DIR}/{CLOUD_TRAINERS}/{name}");
+                    if !send_cloud_backup(cfg, &remote, bytes, &mut report) {
+                        break;
+                    }
+                    trainers_on_server.insert(name);
+                }
+                Err(error) => {
+                    report.failed += 1;
+                    report.errors.push(format!("{}: {error}", trainer.manifest.meta.game_name));
+                }
+            }
+        }
+    }
     Ok(report)
+}
+
+fn send_cloud_backup(
+    cfg: &webdav::Config, remote: &str, bytes: Vec<u8>, report: &mut CloudUploadReport,
+) -> bool {
+    match webdav::upload(cfg, remote, bytes) {
+        Ok(count) => {
+            report.uploaded += 1;
+            report.bytes += count;
+            true
+        }
+        Err(error) => {
+            report.failed += 1;
+            report.stopped = Some(error);
+            false
+        }
+    }
 }
 
 /// 把全部备份打包上传到 WebDAV（云端已有的同名文件跳过）
@@ -1125,6 +1139,7 @@ async fn upload_backups_to_webdav(
     // ⚠️ 必须先取 root：backups_root() 内部会 lock settings，
     // 若放在下面的锁作用域里调用，同一线程重复加锁会直接死锁。
     let root = state.backups_root();
+    let trainer_root = trainers_root(&state);
     let cfg = {
         let s = lock_or_recover(&state.settings);
         if !s.webdav_enabled {
@@ -1141,27 +1156,61 @@ async fn upload_backups_to_webdav(
             password: s.webdav_password.clone(),
         }
     };
-    tauri::async_runtime::spawn_blocking(move || upload_all_blocking(&cfg, &root))
+    tauri::async_runtime::spawn_blocking(move || upload_all_blocking(&cfg, &root, &trainer_root))
         .await
         .map_err(|e| format!("任务失败: {e}"))?
 }
 
 
-/// 从云端下载一份备份并还原到本地 Backups 目录
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum CloudRestore {
+    Save(gm_core::cloud::ExtractInfo),
+    Trainer(gm_core::cloud::TrainerRestore),
+}
+
+fn download_cloud_file(
+    cfg: &webdav::Config,
+    file_name: &str,
+    kind: CloudBackupKind,
+    backups_root: &std::path::Path,
+    trainer_root: &std::path::Path,
+) -> Result<CloudRestore, String> {
+    let (folder, name) = match (kind, file_name.split_once('/')) {
+        (CloudBackupKind::Save, Some((CLOUD_SAVES, name))) => (Some(CLOUD_SAVES), name),
+        (CloudBackupKind::Save, None) => (None, file_name), // Legacy saves.
+        (CloudBackupKind::Trainer, Some((CLOUD_TRAINERS, name))) => (Some(CLOUD_TRAINERS), name),
+        (CloudBackupKind::Trainer, None) => (Some(CLOUD_TRAINERS), file_name),
+        _ => return Err("非法的云备份路径".into()),
+    };
+    if !name.ends_with(".zip") || name.contains(['/', '\\']) {
+        return Err("非法的云备份路径".into());
+    }
+    let remote = match folder {
+        Some(dir) => format!("{CLOUD_DIR}/{dir}/{name}"),
+        None => format!("{CLOUD_DIR}/{name}"),
+    };
+    let bytes = webdav::download(cfg, &remote)?;
+    if matches!(kind, CloudBackupKind::Trainer) {
+        return gm_core::cloud::restore_trainer_bundle(bytes, trainer_root).map(CloudRestore::Trainer);
+    }
+    let tmp = tempfile::Builder::new().prefix("gm-cloud-download-").tempdir()
+        .map_err(|e| format!("创建临时目录失败: {e}"))?;
+    let tmp_zip = tmp.path().join("backup.zip");
+    std::fs::write(&tmp_zip, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
+    gm_core::cloud::extract_bundle(&tmp_zip, backups_root).map(CloudRestore::Save)
+}
+
+/// 从云端下载存档备份或恢复已安装的修改器。
 #[tauri::command]
 async fn download_cloud_backup(
     state: tauri::State<'_, AppState>,
     file_name: String,
-) -> Result<gm_core::cloud::ExtractInfo, String> {
-    // 只取文件名部分，防止 ../ 穿越
-    let safe_file = std::path::Path::new(&file_name)
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .filter(|n| n.ends_with(".zip"))
-        .ok_or_else(|| "非法的文件名".to_string())?;
-
+    kind: Option<CloudBackupKind>,
+) -> Result<CloudRestore, String> {
     // 同上：先取 root，避免与 settings 锁互相嵌套导致死锁
     let root = state.backups_root();
+    let trainer_root = trainers_root(&state);
     let cfg = {
         let s = lock_or_recover(&state.settings);
         if !s.webdav_enabled {
@@ -1180,25 +1229,43 @@ async fn download_cloud_backup(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
-        let remote = format!("{CLOUD_DIR}/{safe_file}");
-        let bytes = webdav::download(&cfg, &remote)?;
-        let tmp_dir = std::env::temp_dir().join("gm-cloud-download");
-        std::fs::create_dir_all(&tmp_dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
-        let tmp_zip = tmp_dir.join(&safe_file);
-        std::fs::write(&tmp_zip, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
-        let info = gm_core::cloud::extract_bundle(&tmp_zip, &root);
-        std::fs::remove_file(&tmp_zip).ok();
-        info
+        download_cloud_file(&cfg, &file_name, kind.unwrap_or(CloudBackupKind::Save), &root, &trainer_root)
     })
     .await
     .map_err(|e| format!("任务失败: {e}"))?
+}
+
+fn list_cloud_files(cfg: &webdav::Config) -> Result<Vec<CloudBackupEntry>, String> {
+    let Some(entries) = webdav::list(cfg, CLOUD_DIR)? else { return Ok(Vec::new()) };
+    let is_backup = |entry: &webdav::RemoteEntry| {
+        !entry.is_dir && !entry.path.contains(['/', '\\']) && entry.path.ends_with(".zip")
+    };
+    let mut output = Vec::new();
+    let mut saves = std::collections::HashSet::new();
+    for (folder, kind) in [(CLOUD_SAVES, CloudBackupKind::Save), (CLOUD_TRAINERS, CloudBackupKind::Trainer)] {
+        if !entries.iter().any(|entry| entry.is_dir && entry.path == folder) {
+            continue;
+        }
+        let dir = format!("{CLOUD_DIR}/{folder}");
+        let children = webdav::list(cfg, &dir)?.ok_or_else(|| format!("云备份目录已不存在：{dir}"))?;
+        for mut remote in children.into_iter().filter(is_backup) {
+            if matches!(kind, CloudBackupKind::Save) {
+                saves.insert(remote.path.clone());
+            }
+            remote.path = format!("{folder}/{}", remote.path);
+            output.push(CloudBackupEntry { remote, kind });
+        }
+    }
+    output.extend(entries.into_iter().filter(is_backup).filter(|entry| !saves.contains(&entry.path))
+        .map(|remote| CloudBackupEntry { remote, kind: CloudBackupKind::Save }));
+    Ok(output)
 }
 
 /// 列出云端已有备份（文件名、大小、修改时间）
 #[tauri::command]
 async fn list_cloud_backups(
     state: tauri::State<'_, AppState>,
-) -> Result<Vec<webdav::RemoteEntry>, String> {
+) -> Result<Vec<CloudBackupEntry>, String> {
     let cfg = {
         let s = lock_or_recover(&state.settings);
         if !s.webdav_enabled {
@@ -1215,10 +1282,13 @@ async fn list_cloud_backups(
             password: s.webdav_password.clone(),
         }
     };
-    tauri::async_runtime::spawn_blocking(move || webdav::list(&cfg, CLOUD_DIR))
+    tauri::async_runtime::spawn_blocking(move || list_cloud_files(&cfg))
         .await
         .map_err(|e| format!("任务失败: {e}"))?
 }
+
+#[cfg(test)]
+mod cloud_tests;
 
 #[tauri::command]
 fn pick_folder(app: tauri::AppHandle) -> Option<String> {
@@ -1254,11 +1324,7 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
 /// 校验一个 SQLite 文件确为有效的存档数据库（返回游戏条数）
 fn validate_database(path: &std::path::Path) -> Result<i64, String> {
     let db = gm_core::database::Database::open_readonly(path)?;
-    let count = db.total_games()?;
-    if count <= 0 {
-        return Err("数据库为空".to_string());
-    }
-    Ok(count)
+    db.validate_catalog()
 }
 
 /// 当前存档数据库信息（条数 / 来源 / 更新时间）
@@ -1276,9 +1342,10 @@ pub struct SaveDatabaseInfo {
 #[tauri::command]
 fn save_database_info(state: tauri::State<AppState>) -> Result<SaveDatabaseInfo, String> {
     let path = lock_or_recover(&state.db_path).clone();
-    let count = validate_database(&path)?;
+    validate_database(&path)?;
+    let count = gm_core::database::Database::open_readonly(&path)?.managed_game_count()?;
     let user_db = state.app_data_dir.join("database.db");
-    let source = if path == user_db { "user" } else { "bundled" }.to_string();
+    let source = if path == user_db || path == state.app_data_dir.join("catalog-effective.db") { "user" } else { "bundled" }.to_string();
     let updated_at = std::fs::metadata(&path)
         .ok().and_then(|m| m.modified().ok())
         .map(|t| chrono::DateTime::<chrono::Utc>::from(t).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
@@ -1316,21 +1383,20 @@ async fn update_save_database(app: tauri::AppHandle) -> Result<SaveDatabaseInfo,
         let target = state.app_data_dir.join("database.db");
         let tmp = state.app_data_dir.join("database.db.tmp");
         std::fs::write(&tmp, &bytes).map_err(|e| format!("写入临时文件失败: {e}"))?;
-        let count = validate_database(&tmp).map_err(|e| {
+        let (count, zh) = (|| {
+            let db = gm_core::database::Database::open_readonly(&tmp)?;
+            let count = db.validate_catalog()?;
+            let zh = gm_core::trainers::ZhNameIndex::build_full(db.title_names()?);
+            Ok::<_, String>((count, zh))
+        })().map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("下载数据库校验失败: {e}")
         })?;
         std::fs::rename(&tmp, &target).map_err(|e| format!("替换数据库失败: {e}"))?;
-
-        // 热切换当前数据库 + 重建修改器中文名索引
-        *lock_or_recover(&state.db_path) = target.clone();
-        let zh = gm_core::database::Database::open_readonly(&target)
-            .and_then(|db| db.title_names())
-            .map(gm_core::trainers::ZhNameIndex::build_full)
-            .unwrap_or_else(|e| {
-                eprintln!("[database] 中文名索引重建失败: {e}");
-                gm_core::trainers::ZhNameIndex::empty()
-            });
+        let effective = gm_core::catalog_overlay::prepare_user_catalog(
+            &target, &state.bundled_db_path, &state.app_data_dir.join("catalog-effective.db"),
+        )?;
+        *lock_or_recover(&state.db_path) = effective.path;
         *write_or_recover(&state.trainer_zh) = zh;
 
         let updated_at = std::fs::metadata(&target)
@@ -1351,15 +1417,20 @@ async fn update_save_database(app: tauri::AppHandle) -> Result<SaveDatabaseInfo,
 async fn scan_installed_games(
     state: tauri::State<'_, AppState>,
     all_accounts: Option<bool>,
+    previous_game_ids: Option<Vec<i64>>,
 ) -> Result<gm_core::scanner::ScanOutput, String> {
     let db_path = lock_or_recover(&state.db_path).clone();
     let customs_path = state.custom_games_path.clone();
+    let backups_root = state.backups_root();
     tauri::async_runtime::spawn_blocking(move || {
         let db = gm_core::database::Database::open_readonly(&db_path)?;
         let env = gm_core::detect::detect();
         let home = home_dir();
         let customs = gm_core::custom::load(&customs_path);
-        gm_core::scanner::quick_scan(&db, &env, &home, all_accounts.unwrap_or(false), &customs)
+        let mut known_ids: Vec<i64> = gm_core::backup::backup_counts(&backups_root)
+            .into_iter().filter_map(|(id, count)| (count > 0).then_some(id)).collect();
+        known_ids.extend(previous_game_ids.unwrap_or_default());
+        gm_core::scanner::quick_scan_with_history(&db, &env, &home, all_accounts.unwrap_or(false), &customs, &known_ids)
     })
     .await
     .map_err(|e| format!("扫描任务失败: {e}"))?
@@ -1381,6 +1452,133 @@ async fn scan_deep_games(
     })
     .await
     .map_err(|e| format!("深度扫描任务失败: {e}"))?
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GameInstall {
+    id: i64,
+    path: PathBuf,
+    #[serde(default)]
+    package_families: Vec<String>,
+}
+
+#[tauri::command]
+async fn running_game_starts(installs: Vec<GameInstall>) -> Result<HashMap<i64, u64>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use sysinfo::{ProcessRefreshKind, System, UpdateKind};
+
+        let installs: Vec<_> = installs.into_iter()
+            .filter(|install| install.path.is_absolute() && install.path.parent().is_some())
+            .map(|mut install| {
+                install.path = process_path(&install.path);
+                install
+            })
+            .collect();
+        let mut starts = HashMap::new();
+        if installs.is_empty() {
+            return starts;
+        }
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessRefreshKind::new().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let has_packages = installs.iter().any(|install| !install.package_families.is_empty());
+        for process in system.processes().values() {
+            let exe = process.exe().map(process_path);
+            let name = exe.as_deref().and_then(std::path::Path::file_name)
+                .and_then(|name| name.to_str()).unwrap_or_else(|| process.name());
+            let helper = name.to_ascii_lowercase();
+            let helper = helper.strip_suffix(".exe").unwrap_or(&helper);
+            if helper.contains("crashreport") || helper.contains("crashhandler")
+                || helper.contains("crashpad")
+                || helper.starts_with("unins") || helper.starts_with("vc_redist")
+                || ["setup", "install", "dxsetup", "gamelaunchhelper", "launcher"].contains(&helper)
+            {
+                continue;
+            }
+            let Some(started) = process.start_time().checked_mul(1000).filter(|ms| *ms > 0) else {
+                continue;
+            };
+            let parent = exe.as_deref().and_then(std::path::Path::parent);
+            let mut matches = matching_game_ids(&installs, parent, None);
+            if matches.is_empty() && has_packages {
+                let family = process_package_family(process.pid().as_u32());
+                matches = matching_game_ids(&installs, None, family.as_deref());
+            }
+            for id in matches {
+                starts.entry(id).and_modify(|latest: &mut u64| *latest = (*latest).max(started))
+                    .or_insert(started);
+            }
+        }
+        starts
+    }).await.map_err(|error| error.to_string())
+}
+
+fn matching_game_ids(installs: &[GameInstall], parent: Option<&std::path::Path>, family: Option<&str>) -> Vec<i64> {
+    if let Some(family) = family {
+        return installs.iter().filter(|install| {
+            install.package_families.iter().any(|value| value.eq_ignore_ascii_case(family))
+        }).map(|install| install.id).collect();
+    }
+    let Some(parent) = parent else { return Vec::new(); };
+    let candidates = installs.iter().filter(|install| parent.starts_with(&install.path));
+    let depth = candidates.clone().map(|install| install.path.components().count()).max();
+    candidates.filter(|install| Some(install.path.components().count()) == depth)
+        .map(|install| install.id).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn game_activity_finds_a_packaged_game_without_a_matching_exe_directory() {
+    let game = GameInstall {
+        id: 26177,
+        path: PathBuf::from("library/minecraft/content"),
+        package_families: vec!["microsoft.minecraftuwp_8wekyb3d8bbwe".into()],
+    };
+    let installs = [game];
+    let different_root = std::path::Path::new("windowsapps/Microsoft.MinecraftUWP_1.0");
+    assert!(matching_game_ids(&installs, Some(different_root), None).is_empty());
+    assert_eq!(matching_game_ids(&installs, None, Some("Microsoft.MinecraftUWP_8wekyb3d8bbwe")), vec![26177]);
+    assert!(matching_game_ids(&installs, None, Some("Microsoft.MinecraftWindowsBeta_8wekyb3d8bbwe")).is_empty());
+}
+
+#[cfg(windows)]
+fn process_package_family(pid: u32) -> Option<String> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, ERROR_SUCCESS},
+        Storage::Packaging::Appx::GetPackageFamilyName,
+        System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+    let mut buffer = [0u16; 128];
+    let mut len = buffer.len() as u32;
+    // Query the installed Windows package identity using a read-only process handle.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let result = GetPackageFamilyName(process, &mut len, buffer.as_mut_ptr());
+        CloseHandle(process);
+        (result == ERROR_SUCCESS && len > 1 && len as usize <= buffer.len())
+            .then(|| String::from_utf16_lossy(&buffer[..len as usize - 1]))
+    }
+}
+
+#[cfg(not(windows))]
+fn process_package_family(_: u32) -> Option<String> {
+    None
+}
+
+fn process_path(path: &std::path::Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let normalized = path.to_string_lossy().replace('/', "\\");
+        let normalized = normalized.strip_prefix(r"\\?\").unwrap_or(&normalized);
+        PathBuf::from(normalized.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    path.to_path_buf()
 }
 
 // ======================================================================
@@ -1425,15 +1623,16 @@ async fn backup_game(
     all_accounts: Option<bool>,
 ) -> Result<String, String> {
     let db_path = lock_or_recover(&state.db_path).clone();
+    let customs_path = state.custom_games_path.clone();
     let root = state.backups_root();
     let max = state.max_backups();
     let compress = state.compress();
     tauri::async_runtime::spawn_blocking(move || {
         let db = gm_core::database::Database::open_readonly(&db_path)?;
-        let entry = db
-            .get_game(pcgw_id)?
-            .ok_or_else(|| format!("数据库里没有 pcgw_id = {pcgw_id} 的游戏"))?;
-        let env = gm_core::detect::detect();
+        let customs = gm_core::custom::load(&customs_path);
+        let entry = backup_entry(&db, &customs, pcgw_id)?
+            .ok_or_else(|| if pcgw_id <= -(1i64 << 50) { "没有找到可备份的存档文件".to_string() } else { format!("数据库里没有 pcgw_id = {pcgw_id} 的游戏") })?;
+        let env = gm_core::installed::bind_catalog(&db, &gm_core::detect::detect())?;
         let home = home_dir();
         let scanned =
             gm_core::scanner::scan_game(&entry, &env, &home, all_accounts.unwrap_or(false));
@@ -1444,6 +1643,17 @@ async fn backup_game(
     })
     .await
     .map_err(|e| format!("备份任务失败: {e}"))?
+}
+
+fn backup_entry(
+    db: &gm_core::database::Database,
+    customs: &[gm_core::custom::CustomGame],
+    id: i64,
+) -> Result<Option<gm_core::database::GameEntry>, String> {
+    if id < 0 {
+        return Ok(customs.iter().find(|game| game.id == id).map(gm_core::custom::to_game_entry));
+    }
+    db.get_game(id)
 }
 
 #[tauri::command]
@@ -1467,12 +1677,13 @@ async fn check_restore_conflict(
 ) -> Result<gm_core::restore::ConflictInfo, String> {
     let root = state.backups_root();
     let db_path = lock_or_recover(&state.db_path).clone();
+    let customs_path = state.custom_games_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = gm_core::database::Database::open_readonly(&db_path)?;
-        let entry = db
-            .get_game(pcgw_id)?
-            .ok_or_else(|| format!("数据库里没有 pcgw_id = {pcgw_id} 的游戏"))?;
-        let env = gm_core::detect::detect();
+        let customs = gm_core::custom::load(&customs_path);
+        let entry = backup_entry(&db, &customs, pcgw_id)?
+            .ok_or_else(|| if pcgw_id <= -(1i64 << 50) { "没有找到可备份的存档文件".to_string() } else { format!("数据库里没有 pcgw_id = {pcgw_id} 的游戏") })?;
+        let env = gm_core::installed::bind_catalog(&db, &gm_core::detect::detect())?;
         let home = home_dir();
         let game = gm_core::backup::list_backups(&root, pcgw_id)?
             .ok_or_else(|| "该游戏还没有任何备份".to_string())?;
@@ -1564,6 +1775,7 @@ async fn set_backup_permanent(
 fn refresh_auto_backup_blocking(app: &tauri::AppHandle) -> Result<usize, String> {
     use tauri::Manager;
     let state = app.state::<AppState>();
+    if !required_update::background_allowed() { return Ok(0); }
     let settings = lock_or_recover(&state.settings).clone();
     if !settings.auto_backup_enabled {
         lock_or_recover(auto_backup::manager()).stop_all();
@@ -1581,12 +1793,14 @@ fn refresh_auto_backup_blocking(app: &tauri::AppHandle) -> Result<usize, String>
         false,
         &gm_core::custom::load(&customs_path),
     )?;
-    let keep: Vec<i64> = output.games.iter().map(|g| g.entry.pcgw_id).collect();
+    let keep: Vec<i64> = output.games.iter().filter(|g| !g.resolved_files.is_empty()).map(|g| g.entry.pcgw_id).collect();
     let mut started = 0usize;
     {
         let mut manager = lock_or_recover(auto_backup::manager());
+        if !required_update::background_allowed() { return Ok(0); }
         manager.retain(&keep); // 停止已不在列表中的游戏（卸载/移除）
         for game in &output.games {
+            if game.resolved_files.is_empty() { continue; }
             let id = game.entry.pcgw_id;
             if manager.is_active(id) {
                 continue; // 已在监测，不重复挂线程
@@ -1628,19 +1842,20 @@ async fn batch_backup(
     ids: Vec<i64>,
 ) -> Result<Vec<BatchResult>, String> {
     let db_path = lock_or_recover(&state.db_path).clone();
+    let customs_path = state.custom_games_path.clone();
     let root = state.backups_root();
     let max = state.max_backups();
     let compress = state.compress();
     tauri::async_runtime::spawn_blocking(move || {
         let db = gm_core::database::Database::open_readonly(&db_path)?;
-        let env = gm_core::detect::detect();
+        let customs = gm_core::custom::load(&customs_path);
+        let env = gm_core::installed::bind_catalog(&db, &gm_core::detect::detect())?;
         let home = home_dir();
         let mut out = Vec::new();
         for id in ids {
             let result = (|| -> Result<String, String> {
-                let entry = db
-                    .get_game(id)?
-                    .ok_or_else(|| format!("数据库里没有 pcgw_id = {id} 的游戏"))?;
+                let entry = backup_entry(&db, &customs, id)?
+                    .ok_or_else(|| if id <= -(1i64 << 50) { "没有找到可备份的存档文件".to_string() } else { format!("数据库里没有 pcgw_id = {id} 的游戏") })?;
                 let scanned = gm_core::scanner::scan_game(&entry, &env, &home, false);
                 if scanned.resolved_files.is_empty() {
                     return Err("没有找到可备份的存档文件".to_string());
@@ -1648,11 +1863,11 @@ async fn batch_backup(
                 gm_core::backup::backup_game(&entry, &scanned.resolved_files, &root, max, compress)
             })();
             // 失败时标题从库里补（备份成功时 result 里已有路径，标题单独查）
-            let title = db
-                .get_game(id)
+            let title = backup_entry(&db, &customs, id)
                 .ok()
                 .flatten()
                 .map(|e| e.title)
+                .or_else(|| env.installed_games.iter().find(|g|gm_core::installed::local_id(g)==id).map(|g|g.title.clone()))
                 .unwrap_or_else(|| id.to_string());
             out.push(BatchResult {
                 pcgw_id: id,
@@ -1676,7 +1891,7 @@ async fn batch_restore_latest(
     let db_path = lock_or_recover(&state.db_path).clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = gm_core::database::Database::open_readonly(&db_path)?;
-        let env = gm_core::detect::detect();
+        let env = gm_core::installed::bind_catalog(&db, &gm_core::detect::detect())?;
         let home = home_dir();
         let mut out = Vec::new();
         for id in ids {
@@ -1685,6 +1900,7 @@ async fn batch_restore_latest(
                 .ok()
                 .flatten()
                 .map(|e| e.title)
+                .or_else(|| env.installed_games.iter().find(|g|gm_core::installed::local_id(g)==id).map(|g|g.title.clone()))
                 .unwrap_or_else(|| id.to_string());
             let result = (|| -> Result<String, String> {
                 let game = gm_core::backup::list_backups(&root, id)?
@@ -1916,7 +2132,7 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
-        // 更新器在接入自己的服务器后启用（届时填 plugins.updater 配置）
+        // 更新策略通过本仓库的 Release 附件分发。
         .setup(|app| {
             use tauri::Manager;
             let app_data_dir = app
@@ -1939,19 +2155,40 @@ pub fn run() {
             let settings_path = app_data_dir.join("settings.json");
             let settings = AppSettings::load(&settings_path);
             let mut db_path = database_path(app.handle()).unwrap_or_else(|_| PathBuf::new());
+            // Development runs exercise the catalog exported in this checkout.
+            let dev_catalog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/database.db");
+            let use_dev_catalog = cfg!(debug_assertions) && dev_catalog.is_file();
+            if use_dev_catalog {
+                db_path = dev_catalog;
+            }
+            let bundled_db_path = db_path.clone();
 
             // 用户更新过的存档数据库优先于内置资源（更新功能写入 app_data/database.db）
             let user_db = app_data_dir.join("database.db");
-            if user_db != db_path && user_db.exists() {
+            if !use_dev_catalog && user_db != db_path && user_db.exists() {
                 let valid = gm_core::database::Database::open_readonly(&user_db)
-                    .and_then(|db| db.total_games())
+                    .and_then(|db| db.validate_catalog())
                     .map(|n| n > 0)
                     .unwrap_or(false);
                 if valid {
                     eprintln!("[database] 使用用户更新的存档数据库: {}", user_db.display());
-                    db_path = user_db;
+                    db_path = user_db.clone();
                 } else {
                     eprintln!("[database] 用户数据库损坏，回退内置资源");
+                }
+            }
+
+            if db_path == user_db && !bundled_db_path.as_os_str().is_empty() {
+                match gm_core::catalog_overlay::prepare_user_catalog(
+                    &user_db, &bundled_db_path, &app_data_dir.join("catalog-effective.db"),
+                ) {
+                    Ok(effective) => {
+                        if effective.filled_games > 0 {
+                            eprintln!("[database] 从内置目录补齐 {} 个游戏的空路径，原用户库保持不变", effective.filled_games);
+                        }
+                        db_path = effective.path;
+                    }
+                    Err(e) => eprintln!("[database] 路径补全未启用，继续使用原用户库: {e}"),
                 }
             }
 
@@ -1972,20 +2209,12 @@ pub fn run() {
                     gm_core::trainers::ZhNameIndex::empty()
                 });
 
-            // 全局自动备份开关：开启时延迟 1.2 秒执行刷新（等窗口就绪，避免阻塞启动）
-            if settings.auto_backup_enabled && db_path.exists() {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(1200));
-                    if let Err(e) = refresh_auto_backup_blocking(&handle) {
-                        eprintln!("[auto-backup] 启动恢复失败: {e}");
-                    }
-                });
-            }
+            app.manage(required_update::RequiredUpdateState::load(app_data_dir.join("update-policy.json")));
 
             app.manage(AppState {
                 settings: Mutex::new(settings),
                 db_path: Mutex::new(db_path),
+                bundled_db_path,
                 settings_path,
                 custom_games_path: app_data_dir.join("custom_games.json"),
                 app_data_dir: app_data_dir.clone(),
@@ -1994,15 +2223,6 @@ pub fn run() {
                 trainer_downloads: Mutex::new(HashMap::new()),
             });
 
-            // 旧版备份布局迁移：数字 id 目录 → 游戏名目录（game.json 声明归属）
-            {
-                let root = app.state::<AppState>().backups_root();
-                let moved = gm_core::backup::migrate_numeric_game_dirs(&root);
-                if moved > 0 {
-                    eprintln!("[backup-migrate] 已迁移 {moved} 个游戏的备份目录到游戏名布局");
-                }
-            }
-
             // 系统托盘：显示主窗口 / 打开备份文件夹 / 退出
             use tauri::{
                 menu::{Menu, MenuItem},
@@ -2010,9 +2230,10 @@ pub fn run() {
             };
             let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
             let open_backups =
-                MenuItem::with_id(app, "open_backups", "打开备份文件夹", true, None::<&str>)?;
+                MenuItem::with_id(app, "open_backups", "打开备份文件夹", false, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &open_backups, &quit])?;
+            app.manage(required_update_commands::BackupMenuItem(open_backups.clone()));
             TrayIconBuilder::with_id("main-tray")
                 .icon(app.default_window_icon().expect("missing app icon").clone())
                 .tooltip("Game Manage Center")
@@ -2026,6 +2247,7 @@ pub fn run() {
                         }
                     }
                     "open_backups" => {
+                        if !app.state::<required_update::RequiredUpdateState>().can_use() { return; }
                         let root = app.state::<AppState>().backups_root();
                         let _ = std::fs::create_dir_all(&root);
                         use tauri_plugin_opener::OpenerExt;
@@ -2050,6 +2272,13 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let _ = check_required_update(handle.clone()).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+                }
+            });
             Ok(())
         })
         // 关闭主窗口：按设置进入托盘（默认）或直接退出；真正退出也可走托盘菜单
@@ -2057,6 +2286,10 @@ pub fn run() {
             use tauri::Manager;
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
+                    if !window.state::<required_update::RequiredUpdateState>().can_use() {
+                        window.app_handle().exit(0);
+                        return;
+                    }
                     let to_tray = window
                         .app_handle()
                         .try_state::<AppState>()
@@ -2069,7 +2302,16 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            use tauri::Manager;
+            let allowed = invoke.message.webview_ref().state::<required_update::RequiredUpdateState>()
+                .command_allowed(invoke.message.command());
+            if !allowed { invoke.resolver.reject("UPDATE_REQUIRED"); return true; }
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            required_update_status,
+            check_required_update,
+            open_required_update,
+            exit_app,
             app_info,
             check_app_update,
             list_modules,
@@ -2090,6 +2332,7 @@ pub fn run() {
             list_cloud_backups,
             download_cloud_backup,
             scan_installed_games,
+            running_game_starts,
             save_database_info,
             update_save_database,
             scan_deep_games,
@@ -2120,7 +2363,9 @@ pub fn run() {
             pick_folder,
             get_autostart,
             set_autostart
-        ])
+        ];
+            handler(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

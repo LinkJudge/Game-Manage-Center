@@ -6,6 +6,48 @@
 use crate::platform::Platform;
 use std::path::Path;
 
+/// Game saves belong to the Windows profile, whose AppData may differ from
+/// the process's private environment (for example, inside an AppContainer).
+pub(crate) fn game_env(key: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_RoamingAppData};
+        use std::sync::OnceLock;
+        static LOCAL: OnceLock<Option<String>> = OnceLock::new();
+        static ROAMING: OnceLock<Option<String>> = OnceLock::new();
+        let folder = match key {
+            "LOCALAPPDATA" => LOCAL.get_or_init(|| known_folder(&FOLDERID_LocalAppData)),
+            "APPDATA" => ROAMING.get_or_init(|| known_folder(&FOLDERID_RoamingAppData)),
+            _ => return std::env::var(key).ok(),
+        };
+        if let Some(path) = folder {
+            return Some(path.clone());
+        }
+    }
+    std::env::var(key).ok()
+}
+
+#[cfg(windows)]
+fn known_folder(id: &windows_sys::core::GUID) -> Option<String> {
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{SHGetKnownFolderPath, KF_FLAG_NO_PACKAGE_REDIRECTION},
+    };
+    let mut path = std::ptr::null_mut();
+    // The Shell returns a NUL-terminated string allocated by the COM allocator.
+    unsafe {
+        let result = SHGetKnownFolderPath(id, KF_FLAG_NO_PACKAGE_REDIRECTION as u32, std::ptr::null_mut(), &mut path);
+        let value = if result >= 0 && !path.is_null() {
+            let len = (0..).take_while(|&i| *path.add(i) != 0).count();
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(path, len)))
+        } else {
+            None
+        };
+        CoTaskMemFree(path.cast());
+        value
+    }.filter(|path| Path::new(path).is_absolute())
+}
+
 /// 归一化：小写、反斜杠转正斜杠
 pub fn normalize(name: &str) -> String {
     name.to_lowercase().replace('\\', "/")
