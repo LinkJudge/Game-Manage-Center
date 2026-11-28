@@ -1,17 +1,4 @@
-"""把 steam_names.name_zh_hant 全量同步到 games.name_zh_hant（方案 2）。
-
-规则（戢翎 2026-11-02 定）：
-  - 全量同步：有 Steam 记录的游戏都重写，不只补空
-  - 繁体过滤：Steam 对没有繁体版的游戏会回退返回简体名，
-    用 zhconv 反推——能转成"不同的繁体"说明原文是简体，一律不写入（清空）
-
-显示层另有回退规则（前端 gameNamePair）：
-  简体：name_zh → name_zh_hant → name_en
-  繁体：name_zh_hant → name_en（不回退简体）
-  英文：name_en
-
-用法：python scripts/zh-names/sync_hant.py [--apply]
-"""
+"""同步开发库的繁体名称。默认只统计，--apply 才更新。"""
 
 from __future__ import annotations
 

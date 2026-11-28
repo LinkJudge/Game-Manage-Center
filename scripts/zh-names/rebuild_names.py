@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""按小黑盒、Steam、现有有效值的顺序生成名称重建差异。
-
-小黑盒通过 xhh_names.steam_appid 关联，不再依赖 PCGW 来源主键。
-默认只生成报告，--apply 才写入开发库。英文候选仍使用 Steam 有效原名，
-否则保留当前主名；小黑盒英文第二顺位尚待补齐。
-同名候选继续保守保护；games 的身份键是 id / pcgw_id，名称不是主键。
-"""
+"""根据核实过的来源重建开发库名称。默认输出差异，--apply 写入。"""
 
 from __future__ import annotations
 
@@ -75,12 +69,7 @@ def build_plan(conn: sqlite3.Connection, drop_legacy: bool = False) -> list[dict
 
         old_zh = (zh_cn or "").strip() or None
 
-        # 中文名：小黑盒 > 官方 > 现有值（人工兜底）
-        # 戢翎 2026-10-29 定：小黑盒优先。理由是 Steam 官方名常带英文括注与书名号
-        # （「斗技场的阿利娜 Alina of the Arena」「《神力科莎EVO》 Assetto Corsa EVO」），
-        # 小黑盒是国内玩家习惯的简洁叫法。
-        # ⚠️ 不默认清空人工兜底：赛博朋克 2077 这类既不在热销榜、小黑盒也没覆盖的
-        # 3A 大作会直接失去中文名。要严格「只留自己采集的」用 --drop-legacy。
+        # 简体名称按来源优先级回退。
         if xhh_status == "named" and xhh_name:
             new_zh, zh_src = xhh_name, "xiaoheihe"
         elif off_status == "ok" and name_zh:
@@ -95,13 +84,7 @@ def build_plan(conn: sqlite3.Connection, drop_legacy: bool = False) -> list[dict
         if str(steam_id) in shared_appids and (new_zh or '').strip()!=old_zh:
             new_zh,zh_src=old_zh,'ambiguous_appid_keep'
 
-        # 英文名：官方优先，保留原值兜底
-        #
-        # ⚠️ steam_names.name_en 里可能存的是中文：appdetails 用 l=schinese 请求，
-        # 官方有中文时返回的就是中文名，采集端把同一个值同时写进了 name_zh 和 name_en
-        # （实测 1,975 条 name_en == name_zh）。直接拿来当英文主名会把中文写进 name_en，
-        # 曾经一次落库污染了 873 条。
-        # 这里强制过滤：含汉字的一律不算英文名，保留现有 title。
+        # 英文候选含汉字时保留现有名称。
         en_name = (name_en or "").strip()
         if en_name and CJK.search(en_name):
             en_name = ""
@@ -136,10 +119,7 @@ def build_plan(conn: sqlite3.Connection, drop_legacy: bool = False) -> list[dict
             }
         )
 
-    # ---- 同名候选保护 ----
-    # Steam 官方对同系列多部作品常返回同一个 name（如 Black Ops 7 与 Warzone 2.0 都叫
-    # "Call of Duty®"，CS:GO 与 CS2 都叫 "Counter-Strike 2"）。虽然当前名称不再是主键，仍保守保留重复候选，避免误认游戏；
-    # 把两个不同游戏并成一条。规则：新名字若在整批结果里不唯一，就保留原名不替换。
+    # 同名候选有歧义时保留各自的原名。
     counts = Counter(r["new_title"] for r in rows)
     for r in rows:
         if counts[r["new_title"]] > 1 and r["new_title"] != r["old_title"]:

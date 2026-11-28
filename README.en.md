@@ -19,7 +19,7 @@
 
 ---
 
-Game saves live in `AppData`, `Documents` and game install folders. Game Manage Center puts “find saves → back up → restore” and “find trainers → download → launch” in one window.
+Find, back up, and restore your game saves on Windows. Search for trainers, install them, and launch them from the app.
 
 The built-in catalog has **52,182 games**, including **14,234** with Windows save or settings paths. The trainer catalog has **1,284 entries**. The app displays game names in Simplified Chinese, Traditional Chinese or English. The v0.6.0 installer is about **12.5 MiB**.
 
@@ -47,14 +47,14 @@ The built-in catalog has **52,182 games**, including **14,234** with Windows sav
 | **Linked matching** | Match catalog trainers to installed games. |
 | **Download & install** | Track download progress and verify download length and archive contents. Cancel while waiting for the network. Manage installs by game and package. |
 | **Installed manager** | Launch (automatic UAC elevation), open folder, delete, in-place update (new package first, then old removed) |
-| **Multiple sources** | 765 entries from FLiNG, 464 from its archive and 55 from XiaoXing. The catalog groups sources by game. |
+| **Multiple sources** | FLiNG, its archive, and XiaoXing. The catalog groups sources by game. |
 | **Naming rules** | Shows the source's original name, falling back to the catalog's translated name when needed |
 | **Leftover detection** | Trainers whose games are gone are grouped separately for one-click cleanup |
 | **Defender assistant** | One click to whitelist the trainer folder |
 
 ### <img src="public/icons/mod.svg" width="28" height="28" align="texttop" alt=""> MOD Management
 
-The MOD page is available. Installation, version management and conflict resolution are planned.
+The app includes a placeholder MOD page.
 
 ### <img src="public/icons/settings.svg" width="28" height="28" align="texttop" alt=""> Settings & Updates
 
@@ -71,7 +71,6 @@ The MOD page is available. Installation, version management and conflict resolut
 | Capability | Details |
 |---|---|
 | **Game covers** | Use the Steam cache, Steam CDN, executable icon or a letter tile, in that order. You can also pick covers through SteamGridDB. |
-| **Extensions page** | A dedicated settings tab hosting covers and future extensions |
 
 ## Getting started
 
@@ -104,8 +103,6 @@ Use `npm run tauri dev` for development. The build command creates an NSIS insta
 | Components | Radix UI (shadcn-style) |
 | Data | SQLite (game catalog and save paths) |
 
-The engine exposes a module registry in `crates/core/src/module.rs`.
-
 ## Project layout
 
 ```
@@ -122,15 +119,6 @@ Game-Manage-Center/
 │   └── preflight.py       Pre-release compliance check
 └── docs/                  Data-source notes, database report
 ```
-
-## Roadmap
-
-- [x] <img src="public/icons/save.svg" width="18" align="texttop" alt=""> **Save management** — scan / backup / restore / auto backup (v0.1.0)
-- [x] <img src="public/icons/trainer.svg" width="18" align="texttop" alt=""> **Trainers** — catalog search, download & install, launch and update (v0.2.0)
-- [x] **Visuals & multi-source** — UI redesign, cover pipeline, source collapsing (v0.4.0)
-- [x] **Data ownership & trilingual UI** — self-collected database, cloud saves, zh-Hans/zh-Hant/en (v0.5.0)
-- [x] **Multi-platform scanning and cloud backups** (v0.6.0)
-- [ ] <img src="public/icons/mod.svg" width="18" align="texttop" alt=""> **MODs** — install, version management, conflict resolution
 
 ## License
 
@@ -177,16 +165,12 @@ is not liable for data loss caused by misuse, third-party trainers or game updat
 
 ## Development
 
-```bash
-cd src-tauri
-cargo test --workspace     # engine and command-layer unit tests
-cargo clippy --workspace   # lint
-```
+Run these commands from the repository root.
 
-Pre-release compliance check (credentials, personal paths, oversized files, wording):
-
-```bash
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --workspace
+cargo clippy --manifest-path src-tauri/Cargo.toml --workspace
 python scripts/preflight.py
 ```
 
-Full notes on data sources and collection: [docs/data-sources.md](docs/data-sources.md).
+See [docs/data-sources.md](docs/data-sources.md) for data sources.

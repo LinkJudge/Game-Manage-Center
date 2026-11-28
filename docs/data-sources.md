@@ -22,6 +22,6 @@
 | `steam_products` | Steam 商品类型、证据时间、摘要及已知的本体编号。 |
 | `extra_names` | 暂未与游戏主目录对应的名称记录。 |
 
-`games.save_paths` 按平台存放路径，并记录用途。`{{p|game}}` 等占位符由程序按本机安装情况解析。路径原文和接口完整响应保存在维护用数据库。应用和独立数据库附件使用经校验的导出快照。
+`games.save_paths` 按操作系统记录路径，并标明存档或设置用途。`{{p|game}}` 等占位符由程序按本机安装情况解析。路径原文和接口完整响应保存在维护用数据库。应用和独立数据库附件使用经校验的导出快照。
 
 维护工具见 [数据库维护](../scripts/db/README.md)。代码和数据分别适用其许可，数据库遵循 PCGamingWiki 数据的非商业使用要求。[PCGamingWiki](https://www.pcgamingwiki.com/) · [项目许可](../LICENSE)

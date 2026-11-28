@@ -1,25 +1,5 @@
 #!/usr/bin/env python3
-"""Steam 官方中文名 · 并发采集器。
-
-为什么单独写一个：
-`steam_names.py` 是串行 + 1.3~2.2 秒间隔，跑完库里 4.6 万个待采要 20 小时。
-Steam 的 appdetails 接口实测很宽松（10 个连发 11 秒、零 429），
-瓶颈完全在间隔而不是服务端。这里用线程池 + 全局固定速率重写一遍，
-4~5 请求/秒，全量约 3 小时；原脚本保持不动，随时可回退。
-
-判定规则与原脚本一致：
-  success=false          → missing（官方无此 appid）
-  返回名含汉字            → ok       （official 中文名，写入 name_zh）
-  返回名不含汉字          → en_only  （官方没做中文本地化，name_zh 留空）
-  网络彻底失败            → error    （可用 --retry-errors 重跑）
-
-写库只碰 steam_names 表，不动 games.name_zh —— 目录中文名由 rebuild_names.py 统一决定。
-
-用法：
-  python scripts/zh-names/steam_names_parallel.py --probe          # 探活 20 条
-  python scripts/zh-names/steam_names_parallel.py --workers 4      # 全量，约 3 小时
-  python scripts/zh-names/steam_names_parallel.py --limit 500 --workers 6
-"""
+"""分批读取 Steam 简体中文标题并保存到 steam_names。"""
 
 from __future__ import annotations
 
@@ -67,13 +47,7 @@ _stop = threading.Event()
 _stats = {"ok": 0, "en_only": 0, "missing": 0, "error": 0}
 _stats_lock = threading.Lock()
 
-# 通道：环境里的 HTTPS_PROXY=127.0.0.1:51731 对 store.steampowered.com 不通，
-# 会让每条请求挂满超时。默认直连，本机要代理必须显式 --proxy http://127.0.0.1:7897。
-#
-# ⚠️ 必须用 requests 而不是 urllib（2026-10-31 踩坑）：跑了几百条后 Steam 开始返回
-# `SSL: UNEXPECTED_EOF_WHILE_READING`，直连/代理/换 cc 都一样，而同一台机器上
-# Chrome 和 requests 都能正常拿到数据。说明被拒的是 urllib 的 TLS 握手特征，
-# 不是 IP。requests 的 Session 还带 keep-alive，握手次数大幅减少，更不容易被盯上。
+# 每个线程复用自己的 HTTP 会话。
 _PROXIES: dict[str, str] | None = None
 _local = threading.local()
 
@@ -171,10 +145,7 @@ def fetch(appid: str, retries: int = 2, timeout: int = 12):
         if not isinstance(name, str) or not name.strip():
             return "missing", None, None
         if CJK.search(name):
-            # 官方有中文：name_zh 记中文，name_en 必须留空。
-            # 请求用的是 l=schinese，拿不到英文名；早先这里返回 (name, name)
-            # 把中文同时写进了 name_en，导致下游 rebuild_names 把中文当英文主名，
-            # 一次落库污染了 873 条 games.name_en。宁可留空也不要塞错值。
+            # 简体标题不能填入英文列。
             return "ok", name, None
         return "en_only", None, name
 
@@ -209,7 +180,7 @@ def main() -> int:
     print(f"[通道] {'代理 ' + args.proxy if args.proxy else '直连'}", flush=True)
 
     conn = sqlite3.connect(args.db, timeout=15)
-    # 与小黑盒采集并行时共用同一库，写锁要肯等
+    # 等待已有的数据库写入完成。
     conn.execute("PRAGMA busy_timeout = 15000")
     conn.execute(SCHEMA)
     conn.commit()
@@ -233,8 +204,7 @@ def main() -> int:
         seen.add(digits)
         targets.append(digits)
 
-    # 榜单优先：Steam 实测约 1 条/秒（再快就 429），4.6 万条要 12 小时。
-    # 榜上游戏才是玩家会搜的，先采这批；榜外的冷门留到以后慢慢跑。
+    # 有榜单时优先处理榜内商品。
     if args.hot:
         if not args.hot.exists():
             print(f"[错误] 找不到榜单文件：{args.hot}")

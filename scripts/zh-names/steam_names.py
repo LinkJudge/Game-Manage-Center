@@ -1,35 +1,7 @@
 #!/usr/bin/env python3
-"""从 Steam 官方商店抓游戏名（简体中文 + 英文），作为中文名的第二优先级来源。
+"""读取 Steam 商店的简体中文和英文标题，保存到 steam_names。
 
-优先级约定（戢翎 2026-10-29 更新）：中文名 小黑盒 > 官方；英文名用官方。
-本脚本只负责「官方」这一档，结果写入独立表，不动现有主名。
-
-写入 `steam_names`：
-  steam_appid   TEXT PRIMARY KEY
-  name_zh       TEXT    -- l=schinese 返回的 name（可能仍是英文，见 status）
-  name_en       TEXT    -- l=english 返回的 name
-  status        TEXT    -- ok / en_only / missing / error
-  checked_at    TEXT
-
-⚠️ 关键陷阱（2026-10-27 实测）：Steam 对大量游戏「没有做中文本地化」，
-`l=schinese` 返回的 name 仍然是英文原名（例：CS2 -> "Counter-Strike 2"）。
-所以不能只看返回值非空就当成中文名，必须用 status 区分：
-  ok      = 官方确实给了中文名（name_zh 含 CJK 汉字）
-  en_only = 官方中文位返回的还是英文，只有英文名可用
-
-为什么单独一张表而不是直接改 games：
-- `games.title` 是 PRIMARY KEY，`zh_CN` 是被多处读取的展示字段，
-  直接改会牵动匹配逻辑且难以回滚；先采齐、再一次性按优先级重建。
-
-网络说明：本机出网走沙箱代理（http_proxy），实测时好时坏，
-appdetails 常见 502 / 连接超时。脚本对 5xx、429、超时一律退避重试，
-并在 cn 区查不到时回退 us 区。
-
-用法：
-  python scripts/zh-names/steam_names.py --dry-run --limit 5
-  python scripts/zh-names/steam_names.py --only-hot --budget 300
-  python scripts/zh-names/steam_names.py --budget 2000
-  python scripts/zh-names/steam_names.py --retry-errors
+简体请求可能返回英文原名。status 区分有简体名、仅有英文名、无商品和请求失败。
 """
 
 from __future__ import annotations
@@ -67,7 +39,7 @@ CREATE TABLE IF NOT EXISTS steam_names (
 )
 """
 
-# 连续多少次网络失败后就停手，避免把 IP 玩坏 / 空转
+# 连续请求失败达到上限后停止。
 MAX_CONSECUTIVE_NET_FAILURES = 30
 
 
@@ -279,8 +251,7 @@ def main() -> int:
 
         found_zh, name_zh, fatal_zh = fetcher.get(appid, "schinese")
 
-        # 分支 1：中文请求网络失败 —— 直接记 error，不补英文请求
-        # （补英文要再发 2 次，网络差时纯浪费；error 条目最后用 --retry-errors 统一补）
+        # 请求失败的条目单独记录，供重试。
         if fatal_zh:
             stats["error"] += 1
             buf.append((appid, None, None, "error", checked_at))
@@ -289,7 +260,7 @@ def main() -> int:
                 flush()
             continue
 
-        # 分支 2：官方明确查不到这个 appid
+        # 商店明确返回无此商品。
         if not found_zh:
             stats["missing"] += 1
             buf.append((appid, None, None, "missing", checked_at))
@@ -298,8 +269,7 @@ def main() -> int:
                 flush()
             continue
 
-        # 分支 3：中文位返回的是纯英文 → 官方没做本地化，
-        # 这个值本身就是官方英文名，不用再发第二次请求（省掉约 58% 的请求量）
+        # 简体请求返回英文原名时直接保留。
         if not has_cjk(name_zh):
             stats["en_only"] += 1
             buf.append((appid, name_zh, name_zh, "en_only", checked_at))
@@ -308,7 +278,7 @@ def main() -> int:
                 flush()
             continue
 
-        # 分支 4：拿到了官方中文，再取一次英文名配对
+        # 另行读取对应的英文标题。
         found_en, name_en, fatal_en = fetcher.get(appid, "english")
         stats["ok"] += 1
         if fatal_en or not found_en:

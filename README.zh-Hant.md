@@ -19,7 +19,7 @@
 
 ---
 
-遊戲存檔分散在 `AppData`、`Documents` 和遊戲安裝目錄裡。遊戲管理中心把「尋找存檔 → 備份 → 還原」和「尋找修改器 → 下載 → 啟動」收在一個視窗。
+在 Windows 上尋找、備份及還原遊戲存檔，也可以搜尋、安裝和啟動修改器。
 
 內建資料庫收錄 **52,182 款遊戲**，其中 **14,234 款**有 Windows 存檔或設定路徑。修改器目錄收錄 **1,284 筆**，遊戲名稱支援簡體、繁體和英文。v0.6.0 安裝包約 **12.5 MiB**。
 
@@ -47,14 +47,14 @@
 | **聯動匹配** | 依已安裝的遊戲比對目錄中的修改器。 |
 | **下載安裝** | 顯示下載進度，支援下載長度和解壓縮校驗。等待網路回應時可取消。依遊戲和版本套件管理安裝。 |
 | **已安裝管理** | 啟動（自動彈 UAC 提權）、開啟目錄、刪除、就地更新（先裝新包再刪舊包） |
-| **多來源** | 風靈月影主站 765 筆、歷史歸檔 464 筆、小幸 55 筆。同一款遊戲的多個來源合併顯示。 |
+| **多來源** | 風靈月影主站、歷史歸檔及小幸。同一款遊戲的多個來源合併顯示。 |
 | **命名規則** | 顯示來源原名，原名非目標語言時用遊戲庫譯名兜底 |
 | **殘留偵測** | 已安裝但遊戲已解除安裝的修改器單獨歸類，可一鍵清理 |
 | **Defender 助手** | 一鍵把修改器目錄加入排除項，避免防毒誤刪 |
 
 ### <img src="public/icons/mod.svg" width="28" height="28" align="texttop" alt=""> MOD 管理
 
-目前提供 MOD 頁面入口。安裝、版本管理與衝突排查仍在規劃中。
+目前提供 MOD 頁面入口。
 
 ### <img src="public/icons/settings.svg" width="28" height="28" align="texttop" alt=""> 設定與更新
 
@@ -71,7 +71,6 @@
 | 能力 | 說明 |
 |---|---|
 | **遊戲封面** | 依序使用 Steam 本機快取、Steam CDN、程式圖示或字母圖示。支援透過 SteamGridDB 手動選圖。 |
-| **擴充頁** | 設定內獨立頁籤，承載封面等擴充功能 |
 
 ## 快速開始
 
@@ -104,8 +103,6 @@ npm run tauri build
 | 元件 | Radix UI（shadcn 風格封裝） |
 | 資料 | SQLite（遊戲目錄與存檔路徑） |
 
-引擎層透過模組註冊表（`crates/core/src/module.rs`）為各模組提供統一接入點。
-
 ## 專案結構
 
 ```
@@ -122,15 +119,6 @@ Game-Manage-Center/
 │   └── preflight.py       發布前合規自檢
 └── docs/                  資料來源總表、資料庫報告
 ```
-
-## 路線圖
-
-- [x] <img src="public/icons/save.svg" width="18" align="texttop" alt=""> **存檔管理** — 掃描 / 備份 / 還原 / 自動備份（v0.1.0）
-- [x] <img src="public/icons/trainer.svg" width="18" align="texttop" alt=""> **修改器** — 目錄搜尋、下載安裝、啟動與更新（v0.2.0）
-- [x] **視覺與多來源** — 介面重做、封面鏈、多來源摺疊（v0.4.0）
-- [x] **資料自主與三語** — 自採資料庫、雲端存檔、簡繁英介面與遊戲名（v0.5.0）
-- [x] **多平台掃描與雲端備份**（v0.6.0）
-- [ ] <img src="public/icons/mod.svg" width="18" align="texttop" alt=""> **MOD** — 安裝、版本管理與衝突排查
 
 ## 授權
 
@@ -175,16 +163,12 @@ Game-Manage-Center/
 
 ## 開發
 
-```bash
-cd src-tauri
-cargo test --workspace     # 引擎與命令層單元測試
-cargo clippy --workspace   # 靜態檢查
-```
+在儲存庫根目錄執行。
 
-發布前自檢（憑證、個人路徑、超大檔案、違規措辭）：
-
-```bash
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --workspace
+cargo clippy --manifest-path src-tauri/Cargo.toml --workspace
 python scripts/preflight.py
 ```
 
-資料來源與採集方式的完整說明見 [docs/data-sources.md](docs/data-sources.md)。
+資料來源與採集方式見 [docs/data-sources.md](docs/data-sources.md)。

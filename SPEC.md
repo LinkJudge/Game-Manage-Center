@@ -5,7 +5,7 @@
 
 事实来源：
 - Windows 环境变量与系统目录（操作系统公开事实）
-- 各启动器（Steam / Epic / 育碧 / EA / GOG / 战网 / Rockstar）的公开配置文件位置与格式
+- 游戏启动器和 Windows 应用包的配置格式
 - PCGamingWiki 社区收录的游戏存档路径（经数据管道整理为模板）
 
 ---
@@ -72,13 +72,13 @@ ProgramData、Program Files、C:\Windows、C:\Users\Public。
 ## 5. 注册表条目
 
 - 0.6 的存档扫描和新建备份处理文件与目录。
-- 已有备份仍支持恢复其中保存的注册表条目。
+- 旧备份中的 `注册表/` 条目仍可恢复。
 
 ## 6. 备份布局
 
 ```
 <备份根>/<游戏名目录>/<创建时间戳>/
-  存档/  设置/  注册表/   ← 按内容语义命名的子目录（同类多条自动加序号）
+  存档/  设置/            ← 按内容语义命名的子目录（同类多条自动加序号）
   manifest.json          ← 备份清单（本应用的格式）
 ```
 
@@ -112,14 +112,15 @@ zip 内清单的 pinned 字段参与判定）。
 |---|---|
 | Steam | libraryfolders.vdf 的各库 `steamapps\common`；appid→安装目录来自各库 appmanifest_*.acf |
 | Epic | LauncherInstalled.dat 各 InstallLocation 的父目录 |
-| 育碧 | settings.yaml 的 game_installation_path |
+| Ubisoft Connect | settings.yaml 的 game_installation_path |
 | EA | EA Desktop user_*.ini 的 downloadinplacedir + 默认根 `EA Games` |
 | GOG | Galaxy config.json 的 libraryPath |
+| Xbox | XboxGames 的 MicrosoftGame.config 与当前用户的 Windows 应用包注册信息 |
 | 战网 | Battle.net.config 的 DefaultInstallPath |
 | Rockstar | 默认根 `Rockstar Games` |
 | 兜底 | 注册表卸载项：发布者匹配上述平台时，安装目录的父目录作为库根 |
 
-账号 ID：Steam（loginusers.vdf 的 AutoLogin 项）、育碧（savegames 最新数字目录）、
+账号 ID：Steam（loginusers.vdf 的 AutoLogin 项）、Ubisoft Connect（savegames 最新数字目录）、
 Epic（Saved\Data\*.dat 最新）、Xbox（XboxLive\Xuid）、GOG（Galaxy settings userId）、
 EA（user_*.ini 文件名）、Rockstar（Profiles 最新目录）。
 
@@ -177,11 +178,8 @@ EA（user_*.ini 文件名）、Rockstar（Profiles 最新目录）。
 
 ### 存档数据库在线更新
 
-- 应用内「设置 → 存档 → 存档数据库」从发布页下载 `gm-database.db`
-  （Release latest 资产），校验（SQLite完整性、games非空与当前读取列均匹配）通过后
-  完整字段契约与SQLite quick_check通过，并成功预建简繁名称索引后，原子替换应用数据目录下的 `database.db`，热切换当前连接并重建修改器
-  中文名索引；校验失败不影响正在使用的数据库
-- 启动时若应用数据目录存在兼容字段契约的有效 `database.db` 则优先使用；旧结构或损坏库回退内置快照，保留原文件。
+- 在「设置 → 存档 → 存档数据库」下载正式发布的 `gm-database.db`。应用核对 SQLite 完整性、游戏目录和必需字段，预建名称索引后替换用户数据库并切换当前连接。
+- 启动时优先读取通过校验的用户库，库不兼容或损坏时使用内置库。用户库的路径为空且内置库有对应规则时，应用按 Wiki 页面编号在有效副本中补齐。
 - 发布副本提供旧版列名的虚拟兼容列；开发全量库维持独立名称列，raw不参与分发。
 
 ### 游戏匹配（match-games）
