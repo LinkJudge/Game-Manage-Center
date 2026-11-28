@@ -39,7 +39,9 @@ CREATE TABLE games (
     gog_id INTEGER,
     save_location TEXT,
     platform TEXT,
-    zh_CN TEXT
+    zh_CN TEXT,
+    wiki_revision INTEGER,
+    unresolved_buckets TEXT
 );
 CREATE TABLE metadata (
     key TEXT PRIMARY KEY,
@@ -56,6 +58,8 @@ FIELDS = (
     "save_location",
     "platform",
     "zh_CN",
+    "wiki_revision",
+    "unresolved_buckets",
 )
 
 

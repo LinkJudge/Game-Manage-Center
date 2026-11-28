@@ -45,9 +45,10 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from catalog_input import steam_product_for, validate_target
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DB = ROOT / "src-tauri" / "resources" / "database.db"
+DEFAULT_DB = ROOT / "scripts" / "pcgw" / "database" / "gmc-dev-full.db"
 DEFAULT_HOT = ROOT.parent / ".workbuddy" / "steam-topsellers.json"
 
 UA = (
@@ -153,8 +154,11 @@ class Fetcher:
                     # 官方确认没这个 appid，换地区再确认一次即可
                     last_net = None
                     break
+                data = steam_product_for(entry, appid)
+                if data is None:
+                    return False, None, True
                 self.net_failures = 0
-                return True, (entry.get("data") or {}).get("name"), False
+                return True, data.get("name"), False
 
         if last_net is not None:
             self.net_failures += 1
@@ -178,6 +182,7 @@ def main() -> int:
     parser.add_argument("--retry-errors", action="store_true", help="重跑上一轮网络失败的条目")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    args.db = validate_target(args.db)
 
     if not args.db.exists():
         print(f"[错误] 找不到数据库：{args.db}")

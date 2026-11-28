@@ -34,11 +34,12 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
+from catalog_input import steam_product_for, validate_target
 
 import requests
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_DB = ROOT / "src-tauri" / "resources" / "database.db"
+DEFAULT_DB = ROOT / "scripts" / "pcgw" / "database" / "gmc-dev-full.db"
 API = "https://store.steampowered.com/api/appdetails?appids={appid}&l=schinese&cc=cn&filters=basic"
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -163,8 +164,11 @@ def fetch(appid: str, retries: int = 2, timeout: int = 12):
         _speed_up()  # 连续成功就把间隔往回收，节点换好后不用重启也能恢复速度
         if not entry.get("success"):
             return "missing", None, None
-        name = str((entry.get("data") or {}).get("name") or "").strip()
-        if not name:
+        data = steam_product_for(entry, appid)
+        if data is None:
+            return "error", None, None
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip():
             return "missing", None, None
         if CJK.search(name):
             # 官方有中文：name_zh 记中文，name_en 必须留空。
@@ -195,6 +199,7 @@ def main() -> int:
     parser.add_argument("--hot-top", type=int, default=0, help="只取榜单前 N 名（0=榜上全部）")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    args.db = validate_target(args.db)
 
     if args.probe:
         args.workers, args.limit = 2, 20

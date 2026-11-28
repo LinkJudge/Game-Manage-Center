@@ -64,9 +64,19 @@
     var inNowiki = false, inComment = false;
     for (; i < n; i++) {
       var c = body[i];
-      if (inComment) { cur += c; if (c === '-' && body[i + 1] === '-' && body[i + 2] === '>') { cur += '--'; i += 2; inComment = false; } continue; }
-      if (inNowiki) { cur += c; if (body.slice(i, i + 9).toLowerCase() === '</nowiki>') { cur += '</nowiki>'; i += 8; inNowiki = false; } continue; }
-      if (c === '<' && body.slice(i, i + 8).toLowerCase() === '<nowiki>') { inNowiki = true; cur += '<nowiki>'; i += 7; continue; }
+      if (inComment || inNowiki) {
+        var closing = inComment ? '-->' : '</nowiki>';
+        var tail = body.slice(i, i + closing.length);
+        if (tail.toLowerCase() === closing) {
+          cur += tail;
+          i += closing.length - 1;
+          inComment = inNowiki = false;
+        } else {
+          cur += c;
+        }
+        continue;
+      }
+      if (c === '<' && body.slice(i, i + 8).toLowerCase() === '<nowiki>') { inNowiki = true; cur += body.slice(i, i + 8); i += 7; continue; }
       if (c === '<' && body.slice(i, i + 4) === '<!--') { inComment = true; cur += '<!--'; i += 3; continue; }
       if (c === '{' && body[i + 1] === '{') { depth++; cur += '{{'; i++; continue; }
       if (c === '}' && body[i + 1] === '}') { depth--; cur += '}}'; i++; continue; }
@@ -84,16 +94,29 @@
   ];
 
   function isRegistryPath(p) {
-    return /^HKEY_/i.test(p) || /^\{\{p\|(hkcu|hklm|wow64)\}\}/i.test(p);
+    return /^HKEY_/i.test(p) || /^\{\{(?:p|path)\|\s*(?:hkcu|hklm|wow64|HKEY_[A-Z_]+)\s*\}\}/i.test(p);
   }
 
   // 剥离路径内嵌的注释模板（作者库同款清洗）：{{note|32-bit version}} / {{nn}} / {{sic}} 等
   // 抽取与构建两侧都要调用（构建器处理的是缓存记录）
-  function cleanPath(s) {
-    for (var pass = 0; pass < 2; pass++) {
-      s = s.replace(/\{\{\s*(note|nn|sic)\s*\|[^{}]*\}\}/gi, '');
+  function cleanPath(s, os) {
+    for (var note of scanBlocks(s, function (header) { return /^(note|nn|sic)$/i.test(header); })) {
+      s = s.replace(note.raw, '');
     }
-    return s.replace(/\{\{\s*(note|nn|sic)\s*\}\}/gi, '').trim();
+    // A presentation template can contain a nested path variable. Only unwrap a
+    // single rooted argument so labels and unqualified filenames stay reviewable.
+    for (var wrapper of scanBlocks(s, function (header) { return /^(file|folder|registry)$/i.test(header); })) {
+      var args = splitTopLevel(wrapper.body);
+      if (args.length === 1 && /^(?:\{\{(?:p|path)\||%(?:APPDATA|LOCALAPPDATA|USERPROFILE|PROGRAMDATA)%[\\/]|HKEY_)/i.test(args[0].trim())) {
+        s = s.replace(wrapper.raw, function () { return args[0].trim(); });
+      }
+    }
+    s = s.replace(/\s+''\([^'\r\n]*\)''\s*$/, '').trim()
+      .replace(/^%(APPDATA|LOCALAPPDATA|USERPROFILE|PROGRAMDATA)%([\\/])/i,
+        function (_, name, separator) { return '{{p|' + name.toLowerCase() + '}}' + separator; });
+    if (os === 'mac') return s.replace(/^~\//, '{{p|osxhome}}/');
+    if (os === 'linux') return s.replace(/^~\//, '{{p|linuxhome}}/');
+    return s;
   }
 
   var STORE_MAP = [
@@ -135,7 +158,10 @@
 
     // --- Game data 行（config + saves）---
     // 规则：第1个参数是 OS；其后每个无名参数都是一条独立路径（wiki 里多路径共用一行，用 | 分隔）
-    var rows = scanBlocks(wikitext, function (h) { return /^game[\s_]data\/(config|saves)$/i.test(h); });
+    // A citation can contain pipes or templates. Remove it before finding/splitting
+    // path rows, keeping the actual path that precedes the citation.
+    var gameDataText = wikitext.replace(/<!--[^]*?-->|<ref\b[^>]*\/\s*>|<ref\b[^>]*>[\s\S]*?<\/ref\s*>/gi, '');
+    var rows = scanBlocks(gameDataText, function (h) { return /^game[\s_]data\/(config|saves)$/i.test(h); });
     for (var i = 0; i < rows.length; i++) {
       var parts = splitTopLevel(rows[i].body);
       if (parts.length < 2) continue;
@@ -145,7 +171,13 @@
       var kind = /^game[\s_]data\/config$/i.test(rows[i].header) ? 'config' : 'saves';
       // splitTopLevel 已在裸 | 处切开（保护 {{p|...}} 内部的 |），每个剩余参数 = 一条独立路径
       var pathArgs = parts.slice(1)
-        .map(function (s) { return cleanPath(s); })
+        .map(function (s) {
+          // Numeric parameters are named positional slots in MediaWiki.
+          // Other named parameters are metadata, not filesystem locations.
+          var named = s.match(/^\s*([a-z][a-z0-9 _-]*|\d+)\s*=/i);
+          return named ? /^\d+$/.test(named[1]) ? s.slice(named[0].length) : '' : s;
+        })
+        .map(function (s) { return cleanPath(s, os); })
         .filter(function (s) { return s && !/<ref[\s>]/i.test(s); }); // <ref> 引注不是路径
       for (var q = 0; q < pathArgs.length; q++) {
         rec.rows.push({ kind: kind, os: os, path: pathArgs[q], registry: isRegistryPath(pathArgs[q]) });

@@ -37,7 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC_DB = ROOT / "src-tauri" / "resources" / "database.db"
-BACKUP_DIR = ROOT.parent / ".workbuddy" / "database-backups"
+BACKUP_DIR = ROOT.parent / ".workbuddy-backup" / "database-history" / "current"
 
 SCHEMA = """
 CREATE TABLE games (
@@ -230,6 +230,14 @@ def main() -> int:
         )
     dst.commit()
 
+    # 旧结构导入后统一为 AppID 来源表；迁移过程保留原始记录。
+    from migrate_xhh_appid import migrate_connection
+    dst.execute("ALTER TABLE name_sources ADD COLUMN name_en TEXT")
+    dst.execute("ALTER TABLE name_sources ADD COLUMN name_ja TEXT")
+    dst.execute("BEGIN IMMEDIATE")
+    migrate_connection(dst)
+    dst.commit()
+
     # 校验
     print("\n=== 校验 ===")
     n_new = dst.execute("SELECT COUNT(*) FROM games").fetchone()[0]
@@ -239,7 +247,7 @@ def main() -> int:
     n_paths = dst.execute(
         "SELECT COUNT(*) FROM games WHERE save_paths IS NOT NULL AND trim(save_paths)<>'' AND save_paths<>'{}'"
     ).fetchone()[0]
-    n_src = dst.execute("SELECT COUNT(*) FROM name_sources").fetchone()[0]
+    n_src = dst.execute("SELECT COUNT(*) FROM xhh_names").fetchone()[0]
     n_off = dst.execute("SELECT COUNT(*) FROM steam_names").fetchone()[0]
     n_ext = dst.execute("SELECT COUNT(*) FROM extra_names").fetchone()[0]
     print(f"  游戏行数      {n_new}")
