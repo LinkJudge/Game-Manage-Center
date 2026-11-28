@@ -14,7 +14,6 @@ import {
   PackageX,
   Play,
   RefreshCw,
-  Search,
   Trash2,
   X,
 } from "lucide-react";
@@ -31,7 +30,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
+import { SearchField } from "@/components/searchField";
 import { Progress } from "@/components/ui/progress";
 import { RowMenu, type RowMenuItem } from "@/components/rowMenu";
 import { GameCover, refreshAllCovers } from "@/components/gameCover";
@@ -48,10 +47,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useScanStore, useTrainerStore } from "@/store";
+import { useScanStore } from "@/store";
 import { gameName, gameNamePair, resolveLang, translate, useI18n, localeTag, errText } from "@/i18n";
 import { LineTrainer } from "@/components/lineIcon";
 import { trainerNameParts } from "@/lib/trainerName";
+import { compareGameActivity, gameActivity } from "@/lib/gameActivity";
 import type {
   CoverFillSummary,
   CoverLookup,
@@ -131,6 +131,7 @@ interface ResultRow {
   subline?: string;
   installedOf?: InstalledTrainer;
   update?: TrainerUpdateInfo;
+  scanTitle?: string;
 }
 
 function rowName(row: ResultRow): string {
@@ -348,12 +349,12 @@ function ActionsCell({
 
 // ---------------------------------------------------------------- 修改器标签页
 
-export function TrainersTab() {
+export function TrainersTab({ active = true }: { active?: boolean }) {
   const { t: tr, lang } = useI18n();
   const scanOutput = useScanStore((s) => s.scanOutput);
-  // 搜索词持久化：切到别的标签页再回来不丢
-  const query = useTrainerStore((s) => s.trainerQuery);
-  const setQuery = useTrainerStore((s) => s.setTrainerQuery);
+  const lastGameStarts = useScanStore((s) => s.lastGameStarts);
+  const [query, setQuery] = useState("");
+  useEffect(() => { if (!active) setQuery(""); }, [active]);
   const [hits, setHits] = useState<TrainerHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [sources, setSources] = useState<TrainerSourceSummary[]>([]);
@@ -391,13 +392,16 @@ export function TrainersTab() {
   useEffect(() => {
     refreshInstalled();
     invoke<TrainerSourceSummary[]>("list_trainer_sources").then(setSources).catch(() => {});
+    window.addEventListener("gm:trainers-restored", refreshInstalled);
+    return () => window.removeEventListener("gm:trainers-restored", refreshInstalled);
   }, [refreshInstalled]);
 
-  // 搜索（300ms 防抖；清空输入即回空；切回标签页时恢复的词会自动重搜）
+  // 搜索只在当前模块内生效；离开或清空立即使旧请求失效。
   // seq 守卫：已发出的旧查询响应晚到时直接丢弃，不覆盖新词的结果
   const searchSeq = useRef(0);
   useEffect(() => {
-    const q = query.trim();
+    const seq = ++searchSeq.current;
+    const q = active ? query.trim() : "";
     setSelected(new Set()); // 换一批结果，选择作废
     if (!q) {
       setHits([]);
@@ -408,7 +412,6 @@ export function TrainersTab() {
     setOrphanOnly(false);
     setSearching(true);
     const t = setTimeout(() => {
-      const seq = ++searchSeq.current;
       invoke<TrainerHit[]>("search_trainers", { query: q, limit: 60 })
         .then((hits) => {
           if (seq === searchSeq.current) setHits(hits);
@@ -420,8 +423,8 @@ export function TrainersTab() {
           if (seq === searchSeq.current) setSearching(false);
         });
     }, 300);
-    return () => clearTimeout(t);
-  }, [query]);
+    return () => { clearTimeout(t); searchSeq.current += 1; };
+  }, [query, active]);
 
   // 下载进度事件（Rust 侧流式回传）
   useEffect(() => {
@@ -654,6 +657,7 @@ export function TrainersTab() {
         return [
           {
             key: `match-${m.title}`,
+            scanTitle: m.title,
             hit: primary,
             displayName: pair.main,
             sources: orderedHits,
@@ -673,6 +677,7 @@ export function TrainersTab() {
           normalizeGameName(m.title) === normalizeGameName(hit.gameName);
         return {
           key: `${m.title}-${hit.id}`,
+          scanTitle: m.title,
           hit,
           subline: sameGameName
             ? hit.gameName
@@ -795,8 +800,16 @@ export function TrainersTab() {
     available: 1,
     residual: 2,
   };
+  const gamesByTitle = new Map((scanOutput?.games ?? [])
+    .map((game) => [normalizeGameName(game.entry.title), game] as const));
+  const activityOf = (row: ResultRow) => {
+    const title = row.scanTitle ?? row.hit?.gameName ?? row.installedOf?.manifest.gameName;
+    const game = title ? gamesByTitle.get(normalizeGameName(title)) : undefined;
+    return gameActivity(game, game ? lastGameStarts[game.entry.pcgwId] : undefined);
+  };
   const sortedRows = [...rows].sort(
-    (a, b) => groupOrder[groupOfRow(a)] - groupOrder[groupOfRow(b)],
+    (a, b) => groupOrder[groupOfRow(a)] - groupOrder[groupOfRow(b)] ||
+      compareGameActivity(activityOf(a), activityOf(b)),
   );
   // 来源筛选：只看带 hit 的行；纯已安装行（无来源信息）始终保留，
   // 否则筛选「小幸」时本地的风灵修改器会整个消失，看起来像丢了。
@@ -958,23 +971,7 @@ export function TrainersTab() {
     <div className={selected.size > 0 ? "space-y-4 pb-20" : "space-y-4"}>
       {/* 搜索工具行 */}
       <div className="flex items-center gap-2">
-        <div className="relative max-w-md flex-1">
-          <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={tr("trainers.filter.placeholder")}
-            className="pl-8 pr-8"
-          />
-          {query && (
-            <button
-              onClick={() => setQuery("")}
-              className="absolute right-2 top-2.5 text-muted-foreground hover:text-foreground"
-            >
-              <X className="size-4" />
-            </button>
-          )}
-        </div>
+        <SearchField value={query} onValueChange={setQuery} placeholder={tr("trainers.filter.placeholder")} />
         {sources.length > 1 && (
           <ActionTooltip content={tr("trainers.filter.sourceTip")}>
             <div className="flex items-center gap-0.5 rounded-[0.7rem] border p-0.5">

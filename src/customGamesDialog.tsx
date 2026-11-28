@@ -25,7 +25,7 @@ import {
 } from "@/components/ui/select";
 import type { CustomGame, CustomPath } from "@/types";
 
-/** 自定义游戏编辑器：手动添加任意路径 / 注册表项到备份系统 */
+/** 自定义游戏编辑器：手动添加存档、设置文件或目录。 */
 export function CustomGamesDialog({
   open,
   onOpenChange,
@@ -157,7 +157,6 @@ export function CustomGamesDialog({
                 <SelectContent>
                   <SelectItem value="folder">{t("dialogs.custom.kind.folder")}</SelectItem>
                   <SelectItem value="file">{t("dialogs.custom.kind.file")}</SelectItem>
-                  <SelectItem value="reg">{t("dialogs.custom.kind.reg")}</SelectItem>
                 </SelectContent>
               </Select>
               <Input
@@ -165,22 +164,20 @@ export function CustomGamesDialog({
                 onChange={(e) =>
                   setPaths((prev) => prev.map((pp, j) => (j === i ? { ...pp, path: e.target.value } : pp)))
                 }
-                placeholder={p.kind === "reg" ? "HKEY_CURRENT_USER\\Software\\..." : "D:\\Games\\MyGame\\saves"}
+                placeholder="D:\Games\MyGame\saves"
                 className="font-mono text-xs"
               />
-              {p.kind !== "reg" && (
-                <ActionTooltip content={t("dialogs.custom.browse")}>
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    className="size-8 shrink-0"
-                    aria-label={t("dialogs.custom.browse")}
-                    onClick={() => browse(p.kind, i)}
-                  >
-                    {p.kind === "folder" ? <FolderOpen className="size-3.5" /> : <FileText className="size-3.5" />}
-                  </Button>
-                </ActionTooltip>
-              )}
+              <ActionTooltip content={t("dialogs.custom.browse")}>
+                <Button
+                  size="icon"
+                  variant="outline"
+                  className="size-8 shrink-0"
+                  aria-label={t("dialogs.custom.browse")}
+                  onClick={() => browse(p.kind, i)}
+                >
+                  {p.kind === "folder" ? <FolderOpen className="size-3.5" /> : <FileText className="size-3.5" />}
+                </Button>
+              </ActionTooltip>
               {paths.length > 1 && (
                 <ActionTooltip content={t("dialogs.custom.removeRow")}>
                   <Button

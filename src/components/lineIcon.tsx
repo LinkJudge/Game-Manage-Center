@@ -1,29 +1,29 @@
 /**
- * 设置页分区图标：把戢翎给的 7 枚彩色图标（settings/save/trainer/mod/
- * extensions/about）重画成的线性版本。
+ * 六枚自绘模块线性图标；所有位置共用相同资源。
  *
  * 为什么内联 SVG 而不是 <img>：线条用 stroke="currentColor"，
  * 只有内联到 DOM 里才能跟着主题的 color 变（浅色深灰 / 深色浅灰）。
  * <img src="x.svg"> 里的 currentColor 不生效，会固定成黑色。
  *
- * 双版本：≤24px 用 small/（去内部细节、加粗线条），>24px 用完整版。
- * 依据：16/20px 下完整版的软盘徽标、扩展加号会糊（2026-11-03 对比实测）。
+ * 双版本只补偿线宽，轮廓保持相同；不随尺寸添加徽标或其他细节。
  */
-import { Settings as SettingsGlyph } from "lucide-react";
+import settingsRaw from "@/icons/line/settings.svg?raw";
 import saveRaw from "@/icons/line/save.svg?raw";
 import trainerRaw from "@/icons/line/trainer.svg?raw";
 import modRaw from "@/icons/line/mod.svg?raw";
 import extensionsRaw from "@/icons/line/extensions.svg?raw";
 import aboutRaw from "@/icons/line/about.svg?raw";
+import settingsSmallRaw from "@/icons/line/small/settings.svg?raw";
 import saveSmallRaw from "@/icons/line/small/save.svg?raw";
 import trainerSmallRaw from "@/icons/line/small/trainer.svg?raw";
 import modSmallRaw from "@/icons/line/small/mod.svg?raw";
 import extensionsSmallRaw from "@/icons/line/small/extensions.svg?raw";
 import aboutSmallRaw from "@/icons/line/small/about.svg?raw";
 
-type IconName = "save" | "trainer" | "mod" | "extensions" | "about";
+type IconName = "settings" | "save" | "trainer" | "mod" | "extensions" | "about";
 
 const RAW: Record<IconName, string> = {
+  settings: settingsRaw,
   save: saveRaw,
   trainer: trainerRaw,
   mod: modRaw,
@@ -32,6 +32,7 @@ const RAW: Record<IconName, string> = {
 };
 
 const RAW_SMALL: Record<IconName, string> = {
+  settings: settingsSmallRaw,
   save: saveSmallRaw,
   trainer: trainerSmallRaw,
   mod: modSmallRaw,
@@ -39,7 +40,7 @@ const RAW_SMALL: Record<IconName, string> = {
   about: aboutSmallRaw,
 };
 
-/** 完整版与简化版的分界：≤24px 走简化版（标签栏 18.4px），>24px 走完整版（页头 34px） */
+/** ≤24px 使用小尺寸线宽（侧栏18.4px、页头20px）；>24px 使用大尺寸线宽（占位32px）。 */
 const SMALL_MAX_PX = 24;
 
 function make(name: IconName) {
@@ -49,6 +50,8 @@ function make(name: IconName) {
     // 由 CSS 按容器实际宽度显示其一（span 相互排斥）。
     return (
       <span
+        data-icon-name={name}
+        aria-hidden="true"
         className={["gm-line-icon", className].filter(Boolean).join(" ")}
         dangerouslySetInnerHTML={{
           __html:
@@ -60,10 +63,7 @@ function make(name: IconName) {
   };
 }
 
-/** 齿轮直接用顶栏「设置」按钮同款的 lucide Settings，线宽压到 1.6 与其余手绘图标一致 */
-export function LineSettings({ className }: { className?: string }) {
-  return <SettingsGlyph className={className} strokeWidth={1.6} aria-hidden="true" />;
-}
+export const LineSettings = make("settings");
 export const LineSave = make("save");
 export const LineTrainer = make("trainer");
 export const LineMod = make("mod");

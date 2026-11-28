@@ -48,7 +48,7 @@ export function RowMenu({
   return (
     <div
       ref={ref}
-      className="fixed z-[100] min-w-[184px] rounded-[0.8rem] border bg-popover p-1 text-popover-foreground shadow-lg"
+      className="gm-menu-surface fixed z-[100] min-w-[184px] rounded-[0.8rem] border bg-popover p-1 text-popover-foreground shadow-lg"
       style={{ left, top }}
     >
       {items.map((item) => (
@@ -59,7 +59,7 @@ export function RowMenu({
             onClose();
           }}
           className={
-            "flex h-8 w-full items-center gap-2 rounded-[0.55rem] px-2.5 text-[0.8rem] transition-colors " +
+            "gm-menu-item flex h-8 w-full items-center gap-2 rounded-[0.55rem] px-2.5 text-[0.8rem] transition-colors " +
             (item.danger
               ? "text-destructive hover:bg-destructive/10"
               : "hover:bg-foreground/5")

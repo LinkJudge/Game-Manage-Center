@@ -10,6 +10,7 @@
  * 这样英文版可以分批推进，没翻到的地方不会显示成键名。
  */
 import { useSyncExternalStore } from "react";
+import { updatesZh, updatesEn, updatesHant } from "@/locales/updates";
 import { savesEn, savesZh } from "@/locales/saves";
 import { trainersEn, trainersZh } from "@/locales/trainers";
 import { dialogsEn, dialogsZh } from "@/locales/dialogs";
@@ -25,6 +26,9 @@ const STORAGE_KEY = "gm-locale";
 type Dict = Record<string, string>;
 
 const baseZh: Dict = {
+  "error.title": "页面暂时无法显示",
+  "error.description": "可以切换到其他模块，或重试当前页面。",
+  "error.retry": "重试",
   "nav.saves": "存档",
   "nav.trainers": "修改器",
   "nav.settings": "设置",
@@ -39,6 +43,7 @@ const baseZh: Dict = {
   "common.save": "保存",
   "common.cancel": "取消",
   "common.close": "关闭",
+  "common.clearSearch": "清除搜索（Esc）",
   "common.refresh": "刷新",
 
   "settings.title": "设置",
@@ -92,6 +97,9 @@ const baseZh: Dict = {
 };
 
 const baseEn: Dict = {
+  "error.title": "This page could not be displayed",
+  "error.description": "You can switch modules or retry this page.",
+  "error.retry": "Retry",
   "nav.saves": "Saves",
   "nav.trainers": "Trainers",
   "nav.settings": "Settings",
@@ -107,6 +115,7 @@ const baseEn: Dict = {
   "common.save": "Save",
   "common.cancel": "Cancel",
   "common.close": "Close",
+  "common.clearSearch": "Clear search (Esc)",
   "common.refresh": "Refresh",
 
   "settings.title": "Settings",
@@ -162,11 +171,11 @@ const baseEn: Dict = {
 };
 
 /** 各页面按模块拆分字典，新增文案往对应文件里加即可 */
-const zh: Dict = { ...baseZh, ...savesZh, ...trainersZh, ...dialogsZh, ...settingsZh };
-const en: Dict = { ...baseEn, ...savesEn, ...trainersEn, ...dialogsEn, ...settingsEn };
+const zh: Dict = { ...baseZh, ...savesZh, ...trainersZh, ...dialogsZh, ...settingsZh, ...updatesZh };
+const en: Dict = { ...baseEn, ...savesEn, ...trainersEn, ...dialogsEn, ...settingsEn, ...updatesEn };
 
 /** 繁体：以简体为底再覆盖转换结果，漏转的词条会自动回退到简体，不会显示键名 */
-const zhHant: Dict = { ...zh, ...zhHantLocale };
+const zhHant: Dict = { ...zh, ...zhHantLocale, ...updatesHant, "error.title": "頁面暫時無法顯示", "error.description": "可以切換到其他模組，或重試目前頁面。", "error.retry": "重試" };
 
 const DICTS: Record<Lang, Dict> = { zh, zhHant, en };
 
@@ -300,7 +309,7 @@ export function gameNamePair(
     return { main: en || zh || hant, sub: null };
   }
 
-  const main = lang === "zhHant" ? hant || en : zh || hant || en;
+  const main = lang === "zhHant" ? hant || en : zh || en;
   if (!main || main.toLowerCase() === en.toLowerCase()) {
     return { main: main || en, sub: null };
   }

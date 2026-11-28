@@ -1,6 +1,6 @@
 /** 存档页文案 */
 export const savesZh: Record<string, string> = {
-  "saves.toast.deepDone": "深度扫描完成：{count} 个游戏有存档",
+  "saves.toast.deepDone": "深度扫描完成：发现 {count} 个游戏",
   "saves.toast.deepDoneDesc": "其中 {count} 个是未安装游戏的残留存档",
   "saves.toast.deepFailed": "深度扫描失败",
   "saves.toast.backupDone": "备份完成",
@@ -26,10 +26,15 @@ export const savesZh: Record<string, string> = {
     "已隐藏 {count} 个未安装游戏；不会删除磁盘文件，重新深度扫描可恢复显示",
 
   "saves.group.installed": "已安装游戏",
+  "saves.group.unmatched": "未收录安装项",
   "saves.group.leftover": "残留存档",
   "saves.group.backupOnly": "仅备份记录",
 
   "saves.filter.placeholder": "筛选游戏（支持中文名）",
+  "saves.filter.platform": "按安装平台筛选",
+  "saves.filter.platformAll": "全部平台",
+  "saves.filter.local": "本地",
+  "saves.filter.custom": "自定义",
   "saves.action.clearLeftover": "清理未安装游戏",
   "saves.action.customGames": "自定义游戏",
   "saves.action.fillCovers": "补全图标",
@@ -51,9 +56,10 @@ export const savesZh: Record<string, string> = {
   "saves.col.actions": "操作",
 
   "saves.row.notInstalled": "未安装",
-  "saves.row.saveCount": "{count} 个存档位置",
-  "saves.row.registry": "注册表存档",
+  "saves.row.saveCount": "{count} 处存档或设置",
   "saves.row.local": "本机游戏",
+  "saves.row.noLocalData": "尚未发现存档或设置",
+  "saves.row.noPathRules": "尚未收录存档或设置路径",
   "saves.row.backupOnly": "仅备份记录",
   "saves.row.backupRecords": "备份记录",
   "saves.row.backupCount": "{count} 份备份",
@@ -61,6 +67,7 @@ export const savesZh: Record<string, string> = {
 
   "saves.footer.lastScan": "上次扫描：{time}",
   "saves.footer.games": "{count} 个游戏",
+  "saves.footer.items": "{count} 个条目",
   "saves.footer.leftover": "（含 {count} 个未安装残留）",
   "saves.footer.backupOnly": " · {count} 个仅备份记录",
 
@@ -78,14 +85,14 @@ export const savesZh: Record<string, string> = {
   "saves.bulk.restoreTip": "恢复选中游戏的最新备份",
 
   "saves.scan.deep": "深度扫描",
-  "saves.scan.deepTip": "扫描全部 5.2 万游戏的存档路径（1-3 分钟）",
+  "saves.scan.deepTip": "检查游戏目录库中的存档路径，包括已卸载游戏",
   "saves.scan.local": "扫描本机",
   "saves.scan.localTip": "扫描本机已安装游戏",
   "saves.scan.scanning": "扫描中…",
 };
 
 export const savesEn: Record<string, string> = {
-  "saves.toast.deepDone": "Deep scan finished: {count} games have saves",
+  "saves.toast.deepDone": "Deep scan finished: {count} games found",
   "saves.toast.deepDoneDesc": "{count} of them are leftovers from uninstalled games",
   "saves.toast.deepFailed": "Deep scan failed",
   "saves.toast.backupDone": "Backup complete",
@@ -112,10 +119,15 @@ export const savesEn: Record<string, string> = {
     "Hid {count} uninstalled games. No files were deleted; run a deep scan to show them again.",
 
   "saves.group.installed": "Installed games",
+  "saves.group.unmatched": "Uncataloged installations",
   "saves.group.leftover": "Leftover saves",
   "saves.group.backupOnly": "Backup records only",
 
   "saves.filter.placeholder": "Filter games (Chinese names supported)",
+  "saves.filter.platform": "Filter by installed platform",
+  "saves.filter.platformAll": "All platforms",
+  "saves.filter.local": "Local",
+  "saves.filter.custom": "Custom",
   "saves.action.clearLeftover": "Clear uninstalled",
   "saves.action.customGames": "Custom games",
   "saves.action.fillCovers": "Fill artwork",
@@ -137,9 +149,10 @@ export const savesEn: Record<string, string> = {
   "saves.col.actions": "Actions",
 
   "saves.row.notInstalled": "Not installed",
-  "saves.row.saveCount": "{count} save locations",
-  "saves.row.registry": "Registry save",
+  "saves.row.saveCount": "{count} save/settings locations",
   "saves.row.local": "Local game",
+  "saves.row.noLocalData": "No local saves or settings found",
+  "saves.row.noPathRules": "Save and settings locations not yet cataloged",
   "saves.row.backupOnly": "Backup record only",
   "saves.row.backupRecords": "Backup records",
   "saves.row.backupCount": "{count} backups",
@@ -147,6 +160,7 @@ export const savesEn: Record<string, string> = {
 
   "saves.footer.lastScan": "Last scan: {time}",
   "saves.footer.games": "{count} games",
+  "saves.footer.items": "{count} items",
   "saves.footer.leftover": " (incl. {count} leftovers)",
   "saves.footer.backupOnly": " · {count} backup records only",
 
@@ -164,7 +178,7 @@ export const savesEn: Record<string, string> = {
   "saves.bulk.restoreTip": "Restore latest backups of selected games",
 
   "saves.scan.deep": "Deep scan",
-  "saves.scan.deepTip": "Scan save paths of all 52k games (1-3 min)",
+  "saves.scan.deepTip": "Check catalog save paths, including uninstalled games",
   "saves.scan.local": "Scan this PC",
   "saves.scan.localTip": "Scan installed games on this PC",
   "saves.scan.scanning": "Scanning…",
